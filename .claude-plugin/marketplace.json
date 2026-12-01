@@ -1,0 +1,5 @@
+{
+  "name": "cleanix-pane",
+  "owner": { "name": "moramadan91" },
+  "plugins": [{ "name": "disk-scan", "source": "./" }]
+}

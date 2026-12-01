@@ -1,0 +1,6 @@
+{
+  "name": "disk-scan",
+  "version": "0.1.0",
+  "description": "Disk scan pane: free space, safe/decide/keep lists, move safe items to Trash",
+  "types": "./types/index.d.ts"
+}
