@@ -1,6 +1,14 @@
 {
   "name": "disk-scan",
-  "version": "0.1.0",
-  "description": "Disk scan pane: free space, safe/decide/keep lists, move safe items to Trash",
-  "types": "./types/index.d.ts"
+  "version": "0.2.0",
+  "description": "Cleanix pane: free space, safe/big files/decide/keep lists, move safe items to Trash, delete simulators",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "protectedFolders": {
+      "type": "string",
+      "title": "Protected folders",
+      "description": "Folders never offered for deletion, relative to your home folder, separated by commas. Use it for node_modules a running tool loads, e.g. node_modules, tools/my-mcp/node_modules",
+      "default": "node_modules"
+    }
+  }
 }

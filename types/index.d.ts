@@ -1,7 +1,7 @@
-export type Cat = 'safe' | 'decide' | 'keep'
-export type Item = { path: string; label: string; note: string; kb: number; cat: Cat }
+export type Cat = 'safe' | 'big' | 'decide' | 'keep'
+export type Item = { path: string; label: string; note: string; kb: number; cat: Cat; udid?: string }
 export type Disk = { totalKb: number; usedKb: number; freeKb: number }
-export type Scan = { disk: Disk; items: Item[]; at: string }
+export type Scan = { disk: Disk; items: Item[]; trashKb: number; at: string }
 
 declare module 'claude-code' {
   interface PluginState {
