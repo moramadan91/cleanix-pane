@@ -25,6 +25,26 @@ claude plugin install disk-scan --marketplace moramadan91/cleanix-pane
 
 In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `moramadan91/cleanix-pane`, then Add plugin.
 
+## Update
+
+From version 0.3.0, press "🔄 تحديثات" in the pane. When a newer version is out, the button turns into "حدّث الآن" and installs it. Restart Claude Code afterwards to load it.
+
+Or by hand, at the prompt of a terminal session:
+
+```
+/plugin marketplace update cleanix-pane
+/plugin update disk-scan@cleanix-pane
+```
+
+From a shell:
+
+```
+claude plugin marketplace update cleanix-pane
+claude plugin update disk-scan@cleanix-pane
+```
+
+To get updates without asking: open `/plugin`, then Marketplaces, pick `cleanix-pane` and turn on auto-update.
+
 ## Use
 
 Type `/cleanix` to open the pane, then press "افحص".
