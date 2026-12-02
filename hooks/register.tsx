@@ -238,6 +238,14 @@ export const register: Register = (on, options) => {
     }
 
     const reveal = (path: string) => $.process.run(['open', '-R', path])
+    // A press hook has a 10s budget; a scan or a confirmation the person reads takes longer,
+    // so the work runs on after the press returns, and a failure shows in the pane.
+    const detach = (work: () => Promise<unknown>) => {
+      void work().catch(async (err: unknown) => {
+        await update($, busyA, () => '')
+        await update($, freedA, () => `حصلت مشكلة: ${String(err).split('\n')[0]}`)
+      })
+    }
 
     const width = Math.max(10, Math.min(28, (e.props.bodyColumns ?? 40) - 8))
     const d = scan?.disk
@@ -261,9 +269,9 @@ export const register: Register = (on, options) => {
           <Text color="yellow">{busy}</Text>
         ) : (
           <Box flexDirection="row" flexWrap="wrap" gap={1}>
-            <Button key="scan" variant="primary" onPress={runScan}>افحص</Button>
+            <Button key="scan" variant="primary" onPress={() => detach(runScan)}>افحص</Button>
             {scan && scan.trashKb > 1024 && (
-              <Button key="empty-trash" variant="secondary" onPress={emptyTrash}>فرّغ السلة ({ltr(gb(scan.trashKb))})</Button>
+              <Button key="empty-trash" variant="secondary" onPress={() => detach(emptyTrash)}>فرّغ السلة ({ltr(gb(scan.trashKb))})</Button>
             )}
           </Box>
         )}
@@ -291,12 +299,12 @@ export const register: Register = (on, options) => {
             )}
             <Text dimColor>{item.note}</Text>
             {item.udid && !busy && (
-              <Button key={`sim-${item.udid}`} variant="secondary" onPress={() => deleteSim(item)}>امسح الجهاز ده</Button>
+              <Button key={`sim-${item.udid}`} variant="secondary" onPress={() => detach(() => deleteSim(item))}>امسح الجهاز ده</Button>
             )}
           </Box>
         ))}
         {tab === 'safe' && safeTotal > 0 && !busy && (
-          <Button key="remove" variant="primary" onPress={removeChecked}>انقل المتعلّم للسلة ({ltr(gb(safeTotal))})</Button>
+          <Button key="remove" variant="primary" onPress={() => detach(removeChecked)}>انقل المتعلّم للسلة ({ltr(gb(safeTotal))})</Button>
         )}
       </Box>
     )
