@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { buildCandidates, gb, parseBig, parseDf, parseDu, parseProtected, parseSims } from './register'
+import { buildCandidates, gb, isNewer, parseBig, parseDf, parseDu, parseProtected, parseSims, updLine } from './register'
 
 test('protected and non-build folders are never offered as safe', async () => {
   const rules = buildCandidates('/h', [
@@ -76,4 +76,15 @@ test('a scan stored by the first version is declined', async ($, on) => {
   })
   expect((await ui.find({ type: 'Text', text: /لسه مفيش فحص/ }))?.text).toBe('لسه مفيش فحص.')
   await ui.unmount()
+})
+
+test('versions compare and the update line says what to do', async () => {
+  expect(isNewer('0.3.0', '0.2.9')).toBe(true)
+  expect(isNewer('0.10.0', '0.9.0')).toBe(true)
+  expect(isNewer('0.2.0', '0.2.0')).toBe(false)
+  expect(isNewer('0.1.9', '0.2.0')).toBe(false)
+  expect(updLine({ step: 'latest', version: '0.3.0' }, true)).toContain('آخر نسخة')
+  expect(updLine({ step: 'available', version: '0.4.0' }, true)).toContain('متاحة للتحميل')
+  expect(updLine({ step: 'available', version: '0.4.0' }, false)).toContain('git pull')
+  expect(updLine({ step: 'manual' }, true)).toContain('/plugin update disk-scan@cleanix-pane')
 })

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Cat, Disk, Item, Scan } from '../types'
+import type { Cat, Disk, Item, Scan, Upd } from '../types'
 
 const PANE = 'disk-scan'
 const TITLE = 'Cleanix'
@@ -11,6 +11,11 @@ const busyA = atom({ plugin: 'disk-scan', key: 'busy' } as const, '', { shape: '
 const tabA = atom({ plugin: 'disk-scan', key: 'tab' } as const, 'safe' as Cat, { shape: 'tab-2' })
 const checkedA = atom({ plugin: 'disk-scan', key: 'checked' } as const, [] as string[], { shape: 'checked-1' })
 const freedA = atom({ plugin: 'disk-scan', key: 'freed' } as const, '', { shape: 'freed-1' })
+const updA = atom({ plugin: 'disk-scan', key: 'upd' } as const, { step: 'idle' } as Upd, { shape: 'upd-1' })
+
+const REPO = 'moramadan91/cleanix-pane'
+const MARKETPLACE = 'cleanix-pane'
+const REMOTE_MANIFEST = `https://raw.githubusercontent.com/${REPO}/main/.claude-plugin/plugin.json`
 
 // Fixed rules: a path is "safe" only when it rebuilds itself (cache, build output).
 type Rule = { rel: string; label: string; note: string; cat: Cat }
@@ -68,6 +73,17 @@ export const parseDu = (out: string) => {
   return sizes
 }
 
+// True when version a is newer than b ("0.3.0" > "0.2.9").
+export const isNewer = (a: string, b: string) => {
+  const pa = a.split('.').map(Number)
+  const pb = b.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (d !== 0) return d > 0
+  }
+  return false
+}
+
 export const parseDf = (out: string): Disk => {
   const cols = out.trim().split('\n').pop()!.trim().split(/\s+/)
   return { totalKb: Number(cols[1]), usedKb: Number(cols[2]), freeKb: Number(cols[3]) }
@@ -104,6 +120,22 @@ export const parseSims = (json: string, home: string): Item[] => {
 }
 
 let home = ''
+
+export const updLine = (u: Upd, isInstalled: boolean) => {
+  const v = u.version ? ltr(u.version) : ''
+  switch (u.step) {
+    case 'checking': return 'بدوّر على تحديثات…'
+    case 'latest': return `عندك آخر نسخة (${v}).`
+    case 'available': return isInstalled
+      ? `فيه نسخة جديدة متاحة للتحميل (${v}).`
+      : `فيه نسخة جديدة (${v})، بس النسخة دي متحمّلة من فولدر على جهازك. حدّثها بـ git pull.`
+    case 'updating': return `بحمّل النسخة ${v}…`
+    case 'done': return `اتحمّلت النسخة ${v}. اقفل Claude وافتحه تاني عشان تشتغل.`
+    case 'manual': return `التحديث الأوتوماتيك ماشتغلش. اكتب الأمرين دول: /plugin marketplace update ${MARKETPLACE} ثم /plugin update disk-scan@${MARKETPLACE}`
+    case 'error': return u.text ?? 'حصلت مشكلة.'
+    default: return ''
+  }
+}
 
 export const register: Register = (on, options) => {
   const protectedRels = parseProtected(options.protectedFolders)
@@ -238,6 +270,39 @@ export const register: Register = (on, options) => {
     }
 
     const reveal = (path: string) => $.process.run(['open', '-R', path])
+
+    const upd = await read($, updA)
+    // An install from the marketplace lives in the plugin cache; a folder Claude loads from disk does not.
+    const isInstalled = $.plugin.root.includes('/.claude/plugins/cache/')
+    const checkUpdate = async () => {
+      await update($, updA, (): Upd => ({ step: 'checking' }))
+      try {
+        const local = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version as string
+        const res = await $.http.fetch(REMOTE_MANIFEST)
+        if (!res.ok) throw new Error(`GitHub ${res.status}`)
+        const remote = JSON.parse(res.text).version as string
+        await update($, updA, (): Upd => isNewer(remote, local) ? { step: 'available', version: remote } : { step: 'latest', version: local })
+      } catch (err) {
+        await update($, updA, (): Upd => ({ step: 'error', text: `مقدرتش أوصل لـ GitHub: ${String(err).split('\n')[0]}` }))
+      }
+    }
+    // The new version is in place once its folder sits beside the running one in the plugin cache.
+    const hasVersion = async (version: string) =>
+      (await $.process.run(['test', '-d', `${$.plugin.root.replace(/\/[^/]+\/?$/, '')}/${version}`])).exitCode === 0
+    // Claude's own /plugin command first, so no separate CLI is needed; the CLI only as a fallback.
+    const installUpdate = async () => {
+      const version = upd.version ?? ''
+      await update($, updA, (s): Upd => ({ ...s, step: 'updating' }))
+      for (const args of [`marketplace update ${MARKETPLACE}`, `update disk-scan@${MARKETPLACE}`]) {
+        await $.command.run({ command: 'plugin', args }).catch(() => null)
+      }
+      if (!(await hasVersion(version))) {
+        await $.process.run(['claude', 'plugin', 'marketplace', 'update', MARKETPLACE], { timeoutMs: 300000 }).catch(() => null)
+        await $.process.run(['claude', 'plugin', 'update', `disk-scan@${MARKETPLACE}`], { timeoutMs: 300000 }).catch(() => null)
+      }
+      const ok = await hasVersion(version)
+      await update($, updA, (s): Upd => ({ ...s, step: ok ? 'done' : 'manual' }))
+    }
     // A press hook has a 10s budget; a scan or a confirmation the person reads takes longer,
     // so the work runs on after the press returns, and a failure shows in the pane.
     const detach = (work: () => Promise<unknown>) => {
@@ -270,11 +335,17 @@ export const register: Register = (on, options) => {
         ) : (
           <Box flexDirection="row" flexWrap="wrap" gap={1}>
             <Button key="scan" variant="primary" onPress={() => detach(runScan)}>افحص</Button>
+            {upd.step === 'available' && isInstalled ? (
+              <Button key="update" variant="primary" onPress={() => detach(installUpdate)}>حدّث الآن</Button>
+            ) : upd.step === 'checking' || upd.step === 'updating' ? null : (
+              <Button key="check-update" variant="secondary" onPress={() => detach(checkUpdate)}>🔄 تحديثات</Button>
+            )}
             {scan && scan.trashKb > 1024 && (
               <Button key="empty-trash" variant="secondary" onPress={() => detach(emptyTrash)}>فرّغ السلة ({ltr(gb(scan.trashKb))})</Button>
             )}
           </Box>
         )}
+        {upd.step !== 'idle' && <Text color={upd.step === 'error' || upd.step === 'manual' ? 'yellow' : 'green'}>{updLine(upd, isInstalled)}</Text>}
         {freed && <Text color="green">{freed}</Text>}
         {scan && (
           <Box flexDirection="row" flexWrap="wrap" gap={1}>

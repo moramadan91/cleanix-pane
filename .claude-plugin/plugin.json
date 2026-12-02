@@ -1,6 +1,6 @@
 {
   "name": "disk-scan",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Cleanix pane: free space, safe/big files/decide/keep lists, move safe items to Trash, delete simulators",
   "types": "./types/index.d.ts",
   "userConfig": {
