@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { ADMIN_CMDS, adminArgv, buildCandidates, gb, isNewer, parseApps, parseBig, parseBrewSize, parseDf, parseDu, parseFreePct, parseMacmon, parseProtected, parseRuntimes, parseSims, parseThermal, PHOTOSHOP_PATTERN, photoshopRule, updLine } from './register'
+import { ADMIN_CMDS, adminArgv, buildCandidates, gb, isNewer, livePaths, missingFromOutput, removeMissingItems, parseApps, parseBig, parseBrewSize, parseDf, parseDu, parseFreePct, parseMacmon, parseProtected, parseRuntimes, parseSims, parseThermal, PHOTOSHOP_PATTERN, photoshopRule, updLine } from './register'
 
 test('system parsers read memory and thermal state', async () => {
   expect(parseFreePct('System-wide memory free percentage: 56%')).toBe(56)
@@ -101,6 +101,17 @@ test('du, df and sizes parse', async () => {
   expect(gb(2 * 1048576)).toBe('2.0GB')
   expect(gb(5120)).toBe('5MB')
   expect(parseProtected(undefined)).toEqual(['node_modules'])
+})
+
+test('live item helpers skip pseudo paths and remove printed missing paths', async () => {
+  const items = [
+    { path: '/h/a', label: 'a', note: '', kb: 1, cat: 'safe' as const },
+    { path: 'brew:cleanup', label: 'brew', note: '', kb: 1, cat: 'safe' as const },
+    { path: 'runtime:r1', label: 'runtime', note: '', kb: 1, cat: 'decide' as const },
+  ]
+  expect(livePaths(items)).toEqual(['/h/a'])
+  expect([...missingFromOutput('/h/a\n')]).toEqual(['/h/a'])
+  expect(removeMissingItems(items, '/h/a\n').map(i => i.path)).toEqual(['brew:cleanup', 'runtime:r1'])
 })
 
 test('big files and simulators parse', async () => {

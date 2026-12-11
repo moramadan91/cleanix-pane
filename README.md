@@ -55,6 +55,8 @@ To get updates without asking: open `/plugin`, then Marketplaces, pick `cleanix-
 
 Type `/cleanix` to open the pane, then press "افحص".
 
+While open, the pane refreshes disk, RAM, temperature and the item list every 3 seconds, sizes every 30 seconds; use the pause button to stop live refresh.
+
 Moved items free space only after the Trash is emptied with "فرّغ السلة", and emptying it is permanent.
 
 ## Settings

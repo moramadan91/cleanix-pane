@@ -15,6 +15,8 @@ declare module 'claude-code' {
       freed: Shaped<string>
       upd: Shaped<Upd>
       sys: Shaped<Sys | null>
+      live: Shaped<boolean>
+      liveAt: Shaped<string>
     }
   }
 }

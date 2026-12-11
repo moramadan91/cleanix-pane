@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { Cat, Disk, Item, Scan, Sys, Upd } from '../types'
 
@@ -13,6 +13,8 @@ const checkedA = atom({ plugin: 'disk-scan', key: 'checked' } as const, [] as st
 const freedA = atom({ plugin: 'disk-scan', key: 'freed' } as const, '', { shape: 'freed-1' })
 const updA = atom({ plugin: 'disk-scan', key: 'upd' } as const, { step: 'idle' } as Upd, { shape: 'upd-1' })
 const sysA = atom({ plugin: 'disk-scan', key: 'sys' } as const, null as Sys | null, { shape: 'sys-2' })
+const liveA = atom({ plugin: 'disk-scan', key: 'live' } as const, true, { shape: 'live-1' })
+const liveAtA = atom({ plugin: 'disk-scan', key: 'liveAt' } as const, '', { shape: 'liveAt-1' })
 
 const REPO = 'moramadan91/cleanix-pane'
 const MARKETPLACE = 'cleanix-pane'
@@ -226,6 +228,37 @@ export const parseSims = (json: string, home: string): Item[] => {
 let home = ''
 let detectedBrew = ''
 let detectedMacmon = ''
+let memsizeKb = 0
+let timer: { cancel(): void } | undefined
+let ticking = false
+let tickNumber = 0
+
+export const livePaths = (items: Item[]) => items.filter(i => i.path.startsWith('/')).map(i => i.path)
+export const missingFromOutput = (out: string) => new Set(out.split('\n').filter(Boolean))
+export const removeMissingItems = (items: Item[], out: string) => {
+  const missing = missingFromOutput(out)
+  return items.filter(i => !missing.has(i.path))
+}
+
+const disk = async ($: EngineInterface) => parseDf((await $.process.run(['df', '-k', '/System/Volumes/Data'], { timeoutMs: 2500 })).stdout)
+const readSystem = async ($: EngineInterface): Promise<Sys> => {
+  const [pressure, therm, ps, macmonPath] = await Promise.all([
+    $.process.run(['memory_pressure'], { timeoutMs: 2500 }),
+    $.process.run(['pmset', '-g', 'therm'], { timeoutMs: 2500 }),
+    $.process.run(['ps', '-axmo', 'pid=,rss=,comm='], { timeoutMs: 2500 }),
+    (async () => {
+      if (!detectedMacmon) for (const path of ['/opt/homebrew/bin/macmon', '/usr/local/bin/macmon'])
+        if ((await $.process.run(['test', '-x', path], { timeoutMs: 2500 })).exitCode === 0) { detectedMacmon = path; break }
+      return detectedMacmon
+    })(),
+    (async () => {
+      if (!memsizeKb) memsizeKb = Math.round(Number((await $.process.run(['sysctl', '-n', 'hw.memsize'], { timeoutMs: 2500 })).stdout.trim()) / 1024)
+    })(),
+  ])
+  const macmon = macmonPath ? await $.process.run([macmonPath, 'pipe', '-s', '1', '-i', '200'], { timeoutMs: 2500 }).catch(() => null) : null
+  const measurements = macmon?.exitCode === 0 ? parseMacmon(macmon.stdout) : {}
+  return { at: new Date().toTimeString().slice(0, 5), totalKb: memsizeKb, freePct: parseFreePct(pressure.stdout), ...parseThermal(therm.stdout), ...measurements, apps: parseApps(ps.stdout, home) }
+}
 
 export const updLine = (u: Upd, isInstalled: boolean) => {
   const v = u.version ? ltr(u.version) : ''
@@ -253,7 +286,50 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'cleanix' }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
+    home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
+    if (!timer) timer = $.clock.every(3000, async () => {
+      if (ticking) return
+      ticking = true
+      try {
+        if (!(await read($, liveA)) || await read($, busyA)) return
+        const scan = await read($, scanA)
+        const [now, sys, missingResult] = await Promise.all([
+          disk($), readSystem($),
+          scan ? $.process.run(['sh', '-c', 'for p; do [ -e "$p" ] || printf "%s\\n" "$p"; done', 'sh', ...livePaths(scan.items)], { timeoutMs: 2500 }) : Promise.resolve(null),
+        ])
+        tickNumber++
+        if (scan) {
+          let items = removeMissingItems(scan.items, missingResult?.stdout ?? '')
+          let trashKb = scan.trashKb
+          if (tickNumber % 10 === 0) {
+            const sized = items.filter(i => (i.cat === 'safe' || i.cat === 'decide') && i.path.startsWith('/'))
+            const [du, trashDu] = await Promise.all([
+              sized.length ? $.process.run(['du', '-sk', ...sized.map(i => i.path)], { timeoutMs: 20000 }) : Promise.resolve(null),
+              $.process.run(['du', '-sk', `${home}/.Trash`], { timeoutMs: 20000 }),
+            ])
+            if (du?.exitCode === 0) {
+              const sizes = parseDu(du.stdout)
+              items = items.map(i => sizes.has(i.path) ? { ...i, kb: sizes.get(i.path)! } : i)
+            }
+            if (trashDu.exitCode === 0) trashKb = parseDu(trashDu.stdout).get(`${home}/.Trash`) ?? trashKb
+          }
+          const nextScan = { ...scan, disk: now, items, trashKb }
+          if (JSON.stringify(scan) !== JSON.stringify(nextScan)) await update($, scanA, () => nextScan)
+        }
+        const oldSys = await read($, sysA)
+        if (JSON.stringify(oldSys) !== JSON.stringify(sys)) await update($, sysA, () => sys)
+        const nextLiveAt = new Date().toTimeString().slice(0, 8)
+        const oldLiveAt = await read($, liveAtA)
+        if (oldLiveAt !== nextLiveAt) await update($, liveAtA, () => nextLiveAt)
+      } catch { /* A periodic refresh must never fail its timer. */ }
+      finally { ticking = false }
+    })
     return { text: 'اتفتحت لوحة Cleanix.' }
+  })
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE) { timer?.cancel(); timer = undefined }
+    return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -264,32 +340,22 @@ export const register: Register = (on, options) => {
     const checked = await read($, checkedA)
     const sys = await read($, sysA)
     const freed = await read($, freedA)
+    const live = await read($, liveA)
+    const liveAt = await read($, liveAtA)
     home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
     const trash = `${home}/.Trash`
 
-    const disk = async () => parseDf((await $.process.run(['df', '-k', '/System/Volumes/Data'])).stdout)
     const ask = (q: string, yes: string) => $.ui.ask(q, [yes, 'لا']).then(a => a === yes, () => false)
-    const readSystem = async () => {
-      const [mem, pressure, therm, ps] = await Promise.all([
-        $.process.run(['sysctl', '-n', 'hw.memsize']),
-        $.process.run(['memory_pressure']),
-        $.process.run(['pmset', '-g', 'therm']),
-        $.process.run(['ps', '-axmo', 'pid=,rss=,comm=']),
-      ])
-      detectedMacmon = ''
-      for (const path of ['/opt/homebrew/bin/macmon', '/usr/local/bin/macmon']) {
-        if ((await $.process.run(['test', '-x', path])).exitCode === 0) { detectedMacmon = path; break }
-      }
-      const macmon = detectedMacmon ? await $.process.run([detectedMacmon, 'pipe', '-s', '1', '-i', '500'], { timeoutMs: 15000 }).catch(() => null) : null
-      const measurements = macmon?.exitCode === 0 ? parseMacmon(macmon.stdout) : {}
-      const parsed = parseThermal(therm.stdout)
-      const value: Sys = { at: new Date().toTimeString().slice(0, 5), totalKb: Math.round(Number(mem.stdout.trim()) / 1024), freePct: parseFreePct(pressure.stdout), ...parsed, ...measurements, apps: parseApps(ps.stdout, home) }
-      await update($, sysA, () => value)
+    const refreshDisk = () => disk($)
+    const refreshSystem = async () => {
+      const value = await readSystem($)
+      const old = await read($, sysA)
+      if (JSON.stringify(old) !== JSON.stringify(value)) await update($, sysA, () => value)
       return value
     }
     const afterDelete = async (gone: string[], extraTrashKb: number) => {
       const before = scan!.disk.freeKb
-      const now = await disk()
+      const now = await refreshDisk()
       await update($, scanA, s => s && {
         ...s,
         disk: now,
@@ -302,7 +368,7 @@ export const register: Register = (on, options) => {
     const runScan = async () => {
       await update($, busyA, () => 'بدوّر على الفولدرات والملفات الكبيرة…')
       try {
-        await readSystem()
+        await refreshSystem()
         const [found, big, sims, runtimes, photoshop, brewPath] = await Promise.all([
           $.process.run(
             ['find', home, '-maxdepth', '6', '-type', 'd',
@@ -343,7 +409,7 @@ export const register: Register = (on, options) => {
         ]
           .filter(i => i.kb > 1024)
           .sort((a, b) => b.kb - a.kb)
-        const now = await disk()
+        const now = await refreshDisk()
         const at = new Date().toTimeString().slice(0, 5)
         await update($, scanA, () => ({ disk: now, items, trashKb: sizes.get(trash) ?? 0, at }))
         await update($, checkedA, () => [])
@@ -454,9 +520,9 @@ export const register: Register = (on, options) => {
     }
     const adminPurge = async () => {
       if (!await ask('هيفضّي الكاش اللي في الرامات. الماك ممكن يبطّأ شوية لحد ما يرجع يملاه. أكمّل؟', 'أيوه، فضّيها')) return
-      const before = await readSystem()
+      const before = await refreshSystem()
       if (!await runAdmin(ADMIN_CMDS.purge, 'Cleanix محتاج صلاحية الأدمن لتفريغ كاش الرامات.')) return
-      const after = await readSystem()
+      const after = await refreshSystem()
       await update($, freedA, () => `فضي قبل ${ltr(`${before.freePct}%`)} · بعد ${ltr(`${after.freePct}%`)}`)
     }
     const adminDns = async () => {
@@ -469,7 +535,7 @@ export const register: Register = (on, options) => {
       }
       if (await runAdmin(ADMIN_CMDS.logs, 'Cleanix محتاج صلاحية الأدمن لمسح السجلات القديمة.')) {
         await update($, freedA, () => 'اتمسحت السجلات القديمة.')
-        const now = await disk()
+        const now = await refreshDisk()
         await update($, scanA, s => s && { ...s, disk: now })
       }
     }
@@ -479,7 +545,7 @@ export const register: Register = (on, options) => {
       try {
         const result = await $.process.run([detectedBrew, 'install', 'macmon'], { timeoutMs: 600000 })
         if (result.exitCode !== 0) { await update($, freedA, () => `ما اتنزّلش: ${failureMessage(result)}`); return }
-        await readSystem()
+        await refreshSystem()
       } finally { await update($, busyA, () => '') }
     }
 
@@ -537,7 +603,7 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column">
             <Text bold>فاضي {ltr(gb(d.freeKb))} من {ltr(gb(d.totalKb))}</Text>
             <Text>{'█'.repeat(filled)}{'░'.repeat(width - filled)}</Text>
-            <Text dimColor>مستخدم {ltr(gb(d.usedKb))} · آخر فحص {ltr(scan!.at)}</Text>
+            <Text dimColor>مستخدم {ltr(gb(d.usedKb))} · آخر فحص {ltr(scan!.at)}{live ? ` · لايف ${ltr(liveAt || '--:--:--')}` : ''}</Text>
           </Box>
         ) : (
           <Text dimColor>لسه مفيش فحص.</Text>
@@ -547,6 +613,7 @@ export const register: Register = (on, options) => {
         ) : (
           <Box flexDirection="row" flexWrap="wrap" gap={1}>
             <Button key="scan" variant="primary" onPress={() => detach(runScan)}>افحص</Button>
+            <Button key="live-toggle" variant="secondary" onPress={() => update($, liveA, () => !live)}>{live ? '⏸ وقّف اللايف' : '▶ شغّل اللايف'}</Button>
             {upd.step === 'available' && isInstalled ? (
               <Button key="update" variant="primary" onPress={() => detach(installUpdate)}>حدّث الآن</Button>
             ) : upd.step === 'checking' || upd.step === 'updating' ? null : (
@@ -571,7 +638,7 @@ export const register: Register = (on, options) => {
         {scan && tab !== 'system' && items.length === 0 && <Text dimColor>مفيش حاجة هنا.</Text>}
         {tab === 'system' && (
           <Box flexDirection="column" gap={1}>
-            {!busy && <Button key="refresh-system" variant="secondary" onPress={() => detach(readSystem)}>حدّث القراءة</Button>}
+            {!busy && <Button key="refresh-system" variant="secondary" onPress={() => detach(refreshSystem)}>حدّث القراءة</Button>}
             {!sys ? <Text dimColor>دوس افحص أو حدّث القراءة.</Text> : (
               <Box flexDirection="column" gap={1}>
                 <Text bold>{sys.thermal === 'normal' ? 'الحرارة: طبيعية' : sys.thermal === 'throttled' ? `الحرارة: الجهاز سخن وبيبطّأ نفسه (السرعة ${ltr(`${sys.speedLimit ?? 0}%`)})` : 'الحرارة: مش معروفة'}</Text>
@@ -594,7 +661,7 @@ export const register: Register = (on, options) => {
                         return
                       }
                       await $.process.run(['sleep', '2'])
-                      const next = await readSystem()
+                      const next = await refreshSystem()
                       const remaining = next.apps.find(a => a.name === app.name)?.kb ?? 0
                       await update($, freedA, () => `اتحدّثت القراءة بعد قفل ${app.name}، واللي فاضل منه ${ltr(gb(remaining))}.`)
                     })}>اقفله</Button>}
