@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Cat, Disk, Item, Scan, Sys, Upd } from '../types'
+import { buildWinCandidates, parseWinApps, parseWinBig, parseWinLive, parseWinMissing, parseWinSizes, parseWinTemperature, ps, psQuote, winAdminArgv, winDisk, winRules, windowsDeleteConfirmText, WIN_ADMIN } from './win'
 
 const PANE = 'disk-scan'
 const TITLE = 'Cleanix'
@@ -232,6 +233,24 @@ let memsizeKb = 0
 let timer: { cancel(): void } | undefined
 let ticking = false
 let tickNumber = 0
+let platform: 'macos' | 'windows' | 'wsl' | 'linux' | 'unknown' | undefined
+let winHome = ''
+
+const winRun = async ($: EngineInterface, script: string, timeoutMs = 120000) => {
+  const command = ps(script, timeoutMs)
+  return $.process.run(command.argv, { timeoutMs: command.timeoutMs })
+}
+const winDiskRead = async ($: EngineInterface) => winDisk((await winRun($, `$d=$env:SystemDrive; Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($d)'" | Select-Object Size,FreeSpace`, 2800)).stdout)
+const winSysRead = async ($: EngineInterface): Promise<Sys> => {
+  const out = await winRun($, `$os=Get-CimInstance Win32_OperatingSystem; $apps=Get-Process | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{name=$_.Name; kb=[math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum)/1KB); pids=@($_.Group | ForEach-Object Id)} } | Sort-Object kb -Descending | Select-Object -First 5; [pscustomobject]@{ totalKb=$os.TotalVisibleMemorySize; freePct=[math]::Round(100*$os.FreePhysicalMemory/$os.TotalVisibleMemorySize); apps=$apps }`, 2800)
+  const d = JSON.parse(out.stdout) as { totalKb: number; freePct: number; apps: unknown }
+  return { at: new Date().toTimeString().slice(0,5), totalKb: Number(d.totalKb), freePct: Number(d.freePct), thermal: 'unknown', apps: parseWinApps(JSON.stringify(d.apps)) }
+}
+const winLiveRead = async ($: EngineInterface, paths: string[]) => {
+  const quoted = paths.map(psQuote).join(',')
+  const out = await winRun($, `$d=$env:SystemDrive; $disk=Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($d)'" | Select-Object Size,FreeSpace; $os=Get-CimInstance Win32_OperatingSystem; $apps=@(Get-Process | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{name=$_.Name; kb=[math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum)/1KB); pids=@($_.Group | ForEach-Object Id)} } | Sort-Object kb -Descending | Select-Object -First 5); $p=@(${quoted}); $missing=@($p | Where-Object { -not (Test-Path -LiteralPath $_) }); [pscustomobject]@{disk=$disk;ram=[pscustomobject]@{totalKb=$os.TotalVisibleMemorySize;freePct=[math]::Round(100*$os.FreePhysicalMemory/$os.TotalVisibleMemorySize)};apps=$apps;missing=$missing}`, 2800)
+  return parseWinLive(out.stdout)
+}
 
 export const livePaths = (items: Item[]) => items.filter(i => i.path.startsWith('/')).map(i => i.path)
 export const missingFromOutput = (out: string) => new Set(out.split('\n').filter(Boolean))
@@ -280,29 +299,41 @@ export const register: Register = (on, options) => {
   const protectedRels = parseProtected(options.protectedFolders)
 
   on('session.start', async ($, e, next) => {
+    platform ??= (await $.session.info()).platform
     await $.command.register({ name: 'cleanix', description: 'افتح لوحة Cleanix لفحص الجهاز' })
     return next(e)
   })
 
   on('command.run', { command: 'cleanix' }, async $ => {
+    platform ??= (await $.session.info()).platform
     await $.ui.open({ id: PANE, title: TITLE })
-    home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
+    if (platform === 'windows') winHome ||= (await $.process.run(['powershell.exe','-NoProfile','-NonInteractive','-Command','$env:USERPROFILE'])).stdout.trim()
+    else if (platform === 'macos') home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
     if (!timer) timer = $.clock.every(3000, async () => {
       if (ticking) return
       ticking = true
       try {
         if (!(await read($, liveA)) || await read($, busyA)) return
         const scan = await read($, scanA)
+        const isWin = platform === 'windows'
+        const winLive = isWin ? await winLiveRead($, (scan?.items ?? []).filter(i => i.path.includes('\\')).map(i => i.path)) : undefined
+        if (isWin && !winLive) return
         const [now, sys, missingResult] = await Promise.all([
-          disk($), readSystem($),
-          scan ? $.process.run(['sh', '-c', 'for p; do [ -e "$p" ] || printf "%s\\n" "$p"; done', 'sh', ...livePaths(scan.items)], { timeoutMs: 2500 }) : Promise.resolve(null),
+          isWin ? Promise.resolve(winLive!.disk) : disk($), isWin ? Promise.resolve({ at: new Date().toTimeString().slice(0,5), totalKb: winLive!.totalKb, freePct: winLive!.freePct, apps: winLive!.apps, thermal: 'unknown' as const }) : readSystem($),
+          scan ? (isWin ? Promise.resolve({ stdout: JSON.stringify([...(winLive?.missing ?? [])]) }) : $.process.run(['sh', '-c', 'for p; do [ -e "$p" ] || printf "%s\\n" "$p"; done', 'sh', ...livePaths(scan.items)], { timeoutMs: 2500 })) : Promise.resolve(null),
         ])
         tickNumber++
         if (scan) {
-          let items = removeMissingItems(scan.items, missingResult?.stdout ?? '')
+          let items = isWin ? scan.items.filter(i => !parseWinMissing(missingResult?.stdout ?? '[]').has(i.path)) : removeMissingItems(scan.items, missingResult?.stdout ?? '')
           let trashKb = scan.trashKb
           if (tickNumber % 10 === 0) {
-            const sized = items.filter(i => (i.cat === 'safe' || i.cat === 'decide') && i.path.startsWith('/'))
+            const sized = items.filter(i => (i.cat === 'safe' || i.cat === 'decide') && (isWin ? i.path.includes('\\') : i.path.startsWith('/')))
+            if (isWin) {
+              const out = await winRun($, `$paths=@(${sized.map(i => psQuote(i.path)).join(',')}); $r=@(foreach($p in $paths){ if(Test-Path -LiteralPath $p){ $s=(Get-ChildItem -LiteralPath $p -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; [pscustomobject]@{path=$p;bytes=$s} } }); $trash=(New-Object -ComObject Shell.Application).NameSpace(10).Items() | ForEach-Object { $_.Size } | Measure-Object -Sum; [pscustomobject]@{sizes=$r;trashKb=[math]::Round($trash.Sum/1KB)}`, 2800)
+              const v = JSON.parse(out.stdout) as { sizes: unknown; trashKb: number }, sizes = parseWinSizes(JSON.stringify(v.sizes))
+              items = items.map(i => sizes.has(i.path) ? { ...i, kb: sizes.get(i.path)! } : i)
+              trashKb = Number(v.trashKb ?? trashKb)
+            } else {
             const [du, trashDu] = await Promise.all([
               sized.length ? $.process.run(['du', '-sk', ...sized.map(i => i.path)], { timeoutMs: 20000 }) : Promise.resolve(null),
               $.process.run(['du', '-sk', `${home}/.Trash`], { timeoutMs: 20000 }),
@@ -312,12 +343,14 @@ export const register: Register = (on, options) => {
               items = items.map(i => sizes.has(i.path) ? { ...i, kb: sizes.get(i.path)! } : i)
             }
             if (trashDu.exitCode === 0) trashKb = parseDu(trashDu.stdout).get(`${home}/.Trash`) ?? trashKb
+            }
           }
-          const nextScan = { ...scan, disk: now, items, trashKb }
+          const nextScan = { ...scan, disk: now ?? scan.disk, items, trashKb }
           if (JSON.stringify(scan) !== JSON.stringify(nextScan)) await update($, scanA, () => nextScan)
         }
         const oldSys = await read($, sysA)
-        if (JSON.stringify(oldSys) !== JSON.stringify(sys)) await update($, sysA, () => sys)
+        const nextSys = sys && isWin ? { ...sys, cpuC: oldSys?.cpuC } : sys
+        if (nextSys && JSON.stringify(oldSys) !== JSON.stringify(nextSys)) await update($, sysA, () => nextSys)
         const nextLiveAt = new Date().toTimeString().slice(0, 8)
         const oldLiveAt = await read($, liveAtA)
         if (oldLiveAt !== nextLiveAt) await update($, liveAtA, () => nextLiveAt)
@@ -333,7 +366,9 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    platform ??= (await $.session.info()).platform
     const { Box, Text, Button } = $.ui.resolve(e)
+    if (platform !== 'macos' && platform !== 'windows') return <Text>Cleanix شغال على الماك والويندوز بس.</Text>
     const scan = await read($, scanA)
     const busy = await read($, busyA)
     const tab = await read($, tabA)
@@ -342,14 +377,20 @@ export const register: Register = (on, options) => {
     const freed = await read($, freedA)
     const live = await read($, liveA)
     const liveAt = await read($, liveAtA)
-    home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
-    const trash = `${home}/.Trash`
+    if (platform === 'windows') winHome ||= (await $.process.run(['powershell.exe','-NoProfile','-NonInteractive','-Command','$env:USERPROFILE'])).stdout.trim()
+    else home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
+    const activeHome = platform === 'windows' ? winHome : home
+    const trash = platform === 'windows' ? '' : `${home}/.Trash`
 
     const ask = (q: string, yes: string) => $.ui.ask(q, [yes, 'لا']).then(a => a === yes, () => false)
-    const refreshDisk = () => disk($)
+    const refreshDisk = async () => {
+      if (platform !== 'windows') return disk($)
+      const value = await winDiskRead($)
+      return value ?? (await read($, scanA))?.disk
+    }
     const refreshSystem = async () => {
-      const value = await readSystem($)
       const old = await read($, sysA)
+      const value = platform === 'windows' ? { ...await winSysRead($), cpuC: old?.cpuC } : await readSystem($)
       if (JSON.stringify(old) !== JSON.stringify(value)) await update($, sysA, () => value)
       return value
     }
@@ -358,17 +399,32 @@ export const register: Register = (on, options) => {
       const now = await refreshDisk()
       await update($, scanA, s => s && {
         ...s,
-        disk: now,
+        disk: now ?? s.disk,
         trashKb: s.trashKb + extraTrashKb,
         items: s.items.filter(i => !gone.includes(i.path)),
       })
-      return now.freeKb - before
+      return now ? now.freeKb - before : 0
     }
 
     const runScan = async () => {
       await update($, busyA, () => 'بدوّر على الفولدرات والملفات الكبيرة…')
       try {
         await refreshSystem()
+        if (platform === 'windows') {
+          const found = await winRun($, `$ErrorActionPreference='SilentlyContinue'; @(Get-ChildItem -LiteralPath ${psQuote(activeHome)} -Directory -Recurse -Depth 6 -Force | Where-Object { $_.FullName -notmatch '\\\\AppData(\\\\|$)' -and $_.FullName -notmatch '\\\\node_modules(\\\\|$)' -and (($_.Name -in @('node_modules','.next')) -or ($_.Name -eq 'target' -and (Split-Path -Leaf (Split-Path -Parent $_.FullName)) -ieq 'src-tauri')) } | Select-Object -ExpandProperty FullName)`, 600000)
+          const rules = buildWinCandidates(activeHome, found.stdout.trim() ? found.stdout.trim().split(/\r?\n/) : [], protectedRels)
+          await update($, busyA, () => `بقيس ${rules.length} فولدر…`)
+          const paths = rules.map(r => `${activeHome}\\${r.rel}`)
+          const sized = await winRun($, `$paths=@(${paths.map(psQuote).join(',')}); $r=@(foreach($p in $paths){ if(Test-Path -LiteralPath $p){ $s=(Get-ChildItem -LiteralPath $p -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; [pscustomobject]@{path=$p;bytes=$s} } }); $trash=(New-Object -ComObject Shell.Application).NameSpace(10).Items() | ForEach-Object { $_.Size } | Measure-Object -Sum; [pscustomobject]@{sizes=$r;trashKb=[math]::Round($trash.Sum/1KB)}`, 600000)
+          const sizeData = JSON.parse(sized.stdout) as { sizes: unknown; trashKb: number }, sizes = parseWinSizes(JSON.stringify(sizeData.sizes))
+          const bigResult = await winRun($, `@(Get-ChildItem -LiteralPath ${psQuote(activeHome)} -File -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1GB -and $_.FullName -notmatch '\\\\AppData(\\\\|$)' -and $_.FullName -notmatch '\\\\$Recycle.Bin(\\\\|$)' } | Sort-Object Length -Descending | Select-Object -First 30 | ForEach-Object { [pscustomobject]@{path=$_.FullName;bytes=$_.Length} })`, 600000)
+          const items: Item[] = [...rules.map(r => ({ path: `${activeHome}\\${r.rel}`, label: r.label, note: r.note, cat: r.cat, kb: sizes.get(`${activeHome}\\${r.rel}`) ?? -1, ifDel: r.ifDel, ifKeep: r.ifKeep, direct: r.direct })), ...parseWinBig(bigResult.stdout)].filter(i => i.kb > 1024).sort((a,b) => b.kb-a.kb)
+          const now = await refreshDisk()
+          await update($, scanA, s => ({ disk: now ?? s?.disk ?? {totalKb:0,freeKb:0,usedKb:0}, items, trashKb: Number(sizeData.trashKb ?? 0), at: new Date().toTimeString().slice(0,5) }))
+          await update($, checkedA, () => [])
+          await update($, freedA, () => '')
+          return
+        }
         const [found, big, sims, runtimes, photoshop, brewPath] = await Promise.all([
           $.process.run(
             ['find', home, '-maxdepth', '6', '-type', 'd',
@@ -411,7 +467,7 @@ export const register: Register = (on, options) => {
           .sort((a, b) => b.kb - a.kb)
         const now = await refreshDisk()
         const at = new Date().toTimeString().slice(0, 5)
-        await update($, scanA, () => ({ disk: now, items, trashKb: sizes.get(trash) ?? 0, at }))
+        await update($, scanA, s => ({ disk: now ?? s?.disk ?? {totalKb:0,freeKb:0,usedKb:0}, items, trashKb: sizes.get(trash) ?? 0, at }))
         await update($, checkedA, () => [])
         await update($, freedA, () => '')
       } finally {
@@ -426,15 +482,29 @@ export const register: Register = (on, options) => {
       const picked = (scan?.items ?? []).filter(i => i.cat === 'safe' && checked.includes(i.path))
       if (picked.length === 0) return
       const total = picked.reduce((s, i) => s + i.kb, 0)
-      const ok = await ask(`هنقل ${ltr(gb(total))} للسلة: ${picked.map(i => i.label).join('، ')}. أكمّل؟`, 'أيوه، انقل للسلة')
+      const direct = platform === 'windows' && picked.some(i => i.direct === true)
+      const confirmText = platform === 'windows' ? `${windowsDeleteConfirmText(direct)} (${ltr(gb(total))}): ${picked.map(i => i.label).join('، ')} أكمّل؟` : `هنقل ${ltr(gb(total))} للسلة: ${picked.map(i => i.label).join('، ')}. أكمّل؟`
+      const ok = await ask(confirmText, 'أيوه، انقل للسلة')
       if (!ok) return
       const stamp = Date.now()
       let brewFreed = 0
       const gone: string[] = []
       let movedKb = 0
+      let directFreedKb = 0
       try {
         for (const item of picked) {
           await update($, busyA, () => `بنقل ${item.label}…`)
+          if (platform === 'windows') {
+            const before = item.kb
+          const isContents = item.direct === true
+            if (isContents) await winRun($, `Get-ChildItem -LiteralPath ${psQuote(item.path)} -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue`, 600000)
+            else await winRun($, `Add-Type -AssemblyName Microsoft.VisualBasic; if((Get-Item -LiteralPath ${psQuote(item.path)} -Force) -is [System.IO.DirectoryInfo]) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(${psQuote(item.path)},'OnlyErrorDialogs','SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(${psQuote(item.path)},'OnlyErrorDialogs','SendToRecycleBin') }`, 600000)
+            const after = await winRun($, `if(Test-Path -LiteralPath ${psQuote(item.path)}) { (Get-ChildItem -LiteralPath ${psQuote(item.path)} -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { 0 }`, 10000)
+            const remaining = Number(after.stdout.trim()) || 0
+            if (isContents) { gone.push(item.path); directFreedKb += Math.max(0, before - Math.round(remaining / 1024)) }
+            else if (remaining < before * 1024) { gone.push(item.path); movedKb += Math.max(0, before - Math.round(remaining / 1024)) }
+            continue
+          }
           if (item.action === 'brew') {
             const brew = ['/opt/homebrew/bin/brew', '/usr/local/bin/brew']
             const executable = (await Promise.all(brew.map(async p => ({ p, ok: (await $.process.run(['test', '-x', p])).exitCode === 0 })))).find(x => x.ok)?.p
@@ -449,18 +519,19 @@ export const register: Register = (on, options) => {
         }
         await afterDelete(gone, movedKb)
         await update($, checkedA, () => [])
-        await update($, freedA, () => `${movedKb ? `اتنقل ${ltr(gb(movedKb))} للسلة. فرّغ السلة عشان المساحة تفضى.` : ''}${brewFreed ? ` اتحرر ${ltr(gb(brewFreed))} من Homebrew.` : ''}`)
+        await update($, freedA, () => `${movedKb ? `اتنقل ${ltr(gb(movedKb))} للسلة. فرّغ السلة عشان المساحة تفضى.` : ''}${directFreedKb ? ` اتمسح على طول ${ltr(gb(directFreedKb))} من المؤقت والكاش.` : ''}${brewFreed ? ` اتحرر ${ltr(gb(brewFreed))} من Homebrew.` : ''}`)
       } finally {
         await update($, busyA, () => '')
       }
     }
 
     const emptyTrash = async () => {
-      const ok = await ask(`هفرّغ السلة (${ltr(gb(scan!.trashKb))}). المسح ده نهائي ومفيش رجوع. أكمّل؟`, 'أيوه، فرّغها')
+      const ok = await ask(`هفرّغ ${platform === 'windows' ? 'سلة المحذوفات' : 'السلة'} (${ltr(gb(scan!.trashKb))}). المسح ده نهائي ومفيش رجوع. أكمّل؟`, 'أيوه، فرّغها')
       if (!ok) return
       await update($, busyA, () => 'بفرّغ السلة…')
       try {
-        await $.process.run(['sh', '-c', 'rm -rf "$1"/* "$1"/.[!.]*', 'sh', trash], { timeoutMs: 600000 })
+        if (platform === 'windows') await winRun($, 'Clear-RecycleBin -Force -ErrorAction SilentlyContinue', 600000)
+        else await $.process.run(['sh', '-c', 'rm -rf "$1"/* "$1"/.[!.]*', 'sh', trash], { timeoutMs: 600000 })
         await update($, scanA, s => s && { ...s, trashKb: 0 })
         const gained = await afterDelete([], 0)
         await update($, freedA, () => `فضّيت ${ltr(gb(Math.max(0, gained)))}.`)
@@ -503,8 +574,12 @@ export const register: Register = (on, options) => {
     }
 
     const reveal = async (path: string) => {
-      const result = await $.process.run(['open', '-R', path])
-      if (result.exitCode !== 0) await update($, freedA, () => `ما قدرتش أفتح Finder: ${failureMessage(result)}`)
+      if (platform === 'windows' && path.includes('"')) {
+        await update($, freedA, () => 'ما قدرتش أفتح Explorer: مسار غير صالح.')
+        return
+      }
+      const result = platform === 'windows' ? await $.process.run(['explorer.exe', `/select,"${path}"`]) : await $.process.run(['open', '-R', path])
+      if (result.exitCode !== 0) await update($, freedA, () => `ما قدرتش أفتح ${platform === 'windows' ? 'Explorer' : 'Finder'}: ${failureMessage(result)}`)
     }
     const runAdmin = async (cmd: string, prompt: string) => {
       const result = await $.process.run(adminArgv(cmd, prompt), { timeoutMs: 120000 })
@@ -517,6 +592,36 @@ export const register: Register = (on, options) => {
         return null
       }
       return result
+    }
+    const runWinAdmin = async (action: keyof typeof WIN_ADMIN) => {
+      const result = await $.process.run(winAdminArgv(action).argv, { timeoutMs: 120000 })
+      const canceled = /canceled|cancelled|The operation was canceled/i.test(`${result.stderr}\n${result.stdout}`)
+      if (canceled || result.exitCode !== 0) {
+        await update($, freedA, () => canceled ? 'اتلغى.' : `ما تمّش: ${failureMessage(result)}`)
+        return null
+      }
+      return result
+    }
+    const adminWinThermal = async () => {
+      if (!await ask('هطلب صلاحية ويندوز عشان أقرأ درجة الحرارة. أكمّل؟', 'أيوه، اعرضها')) return
+      const result = await runWinAdmin('thermal')
+      if (!result) return
+      const cpuC = parseWinTemperature(result.stdout)
+      await update($, sysA, s => s ? { ...s, cpuC } : s)
+      await update($, freedA, () => cpuC === undefined ? 'الجهاز ده مابيدّيش الحرارة لويندوز.' : `حرارة الجهاز: ${ltr(`${cpuC}°C`)}`)
+    }
+    const adminWinTemp = async () => {
+      if (!await ask('همسح ملفات ويندوز المؤقتة. أكمّل؟', 'أيوه، امسحها')) return
+      if (await runWinAdmin('windowsTemp')) await update($, freedA, () => 'اتمسحت ملفات ويندوز المؤقتة.')
+    }
+    const adminWinUpdates = async () => {
+      if (!await ask('همسح كاش تحديثات ويندوز. التحديثات اللي اتنزلت ومااتثبتتش هتتنزل تاني. أكمّل؟', 'أيوه، امسحه')) return
+      if (await runWinAdmin('updateCache')) await update($, freedA, () => 'اتمسح كاش تحديثات ويندوز.')
+    }
+    const adminWinDns = async () => {
+      if (!await ask('هيمسح كاش الـ DNS. أكمّل؟', 'أيوه، امسحه')) return
+      const result = await $.process.run(['ipconfig', '/flushdns'], { timeoutMs: 10000 })
+      await update($, freedA, () => result.exitCode === 0 ? 'اتمسح كاش الـ DNS.' : `ما تمّش: ${failureMessage(result)}`)
     }
     const adminPurge = async () => {
       if (!await ask('هيفضّي الكاش اللي في الرامات. الماك ممكن يبطّأ شوية لحد ما يرجع يملاه. أكمّل؟', 'أيوه، فضّيها')) return
@@ -536,7 +641,7 @@ export const register: Register = (on, options) => {
       if (await runAdmin(ADMIN_CMDS.logs, 'Cleanix محتاج صلاحية الأدمن لمسح السجلات القديمة.')) {
         await update($, freedA, () => 'اتمسحت السجلات القديمة.')
         const now = await refreshDisk()
-        await update($, scanA, s => s && { ...s, disk: now })
+        await update($, scanA, s => s && { ...s, disk: now ?? s.disk })
       }
     }
     const installMacmon = async () => {
@@ -551,7 +656,7 @@ export const register: Register = (on, options) => {
 
     const upd = await read($, updA)
     // An install from the marketplace lives in the plugin cache; a folder Claude loads from disk does not.
-    const isInstalled = $.plugin.root.includes('/.claude/plugins/cache/')
+    const isInstalled = /[\\/]\.claude[\\/]plugins[\\/]cache[\\/]/.test($.plugin.root)
     const checkUpdate = async () => {
       await update($, updA, (): Upd => ({ step: 'checking' }))
       try {
@@ -565,8 +670,13 @@ export const register: Register = (on, options) => {
       }
     }
     // The new version is in place once its folder sits beside the running one in the plugin cache.
-    const hasVersion = async (version: string) =>
-      (await $.process.run(['test', '-d', `${$.plugin.root.replace(/\/[^/]+\/?$/, '')}/${version}`])).exitCode === 0
+    const hasVersion = async (version: string) => {
+      if (platform === 'windows') {
+        const result = await winRun($, `Test-Path -LiteralPath ${psQuote(`${$.plugin.root.replace(/[\\/][^\\/]+[\\/]?$/, '')}\\${version}`)}`)
+        return result.exitCode === 0 && result.stdout.trim().toLowerCase() === 'true'
+      }
+      return (await $.process.run(['test', '-d', `${$.plugin.root.replace(/\/[^/]+\/?$/, '')}/${version}`])).exitCode === 0
+    }
     // Claude's own /plugin command first, so no separate CLI is needed; the CLI only as a fallback.
     const installUpdate = async () => {
       const version = upd.version ?? ''
@@ -575,8 +685,13 @@ export const register: Register = (on, options) => {
         await $.command.run({ command: 'plugin', args }).catch(() => null)
       }
       if (!(await hasVersion(version))) {
-        await $.process.run(['claude', 'plugin', 'marketplace', 'update', MARKETPLACE], { timeoutMs: 300000 }).catch(() => null)
-        await $.process.run(['claude', 'plugin', 'update', `disk-scan@${MARKETPLACE}`], { timeoutMs: 300000 }).catch(() => null)
+        if (platform === 'windows') {
+          await winRun($, `& claude.exe plugin marketplace update ${psQuote(MARKETPLACE)}`, 300000).catch(() => winRun($, `& claude plugin marketplace update ${psQuote(MARKETPLACE)}`, 300000).catch(() => null))
+          await winRun($, `& claude.exe plugin update ${psQuote(`disk-scan@${MARKETPLACE}`)}`, 300000).catch(() => winRun($, `& claude plugin update ${psQuote(`disk-scan@${MARKETPLACE}`)}`, 300000).catch(() => null))
+        } else {
+          await $.process.run(['claude', 'plugin', 'marketplace', 'update', MARKETPLACE], { timeoutMs: 300000 }).catch(() => null)
+          await $.process.run(['claude', 'plugin', 'update', `disk-scan@${MARKETPLACE}`], { timeoutMs: 300000 }).catch(() => null)
+        }
       }
       const ok = await hasVersion(version)
       await update($, updA, (s): Upd => ({ ...s, step: ok ? 'done' : 'manual' }))
@@ -620,7 +735,7 @@ export const register: Register = (on, options) => {
               <Button key="check-update" variant="secondary" onPress={() => detach(checkUpdate)}>🔄 تحديثات</Button>
             )}
             {scan && scan.trashKb > 1024 && (
-              <Button key="empty-trash" variant="secondary" onPress={() => detach(emptyTrash)}>فرّغ السلة ({ltr(gb(scan.trashKb))})</Button>
+              <Button key="empty-trash" variant="secondary" onPress={() => detach(emptyTrash)}>{platform === 'windows' ? `فرّغ سلة المحذوفات (${ltr(gb(scan.trashKb))})` : `فرّغ السلة (${ltr(gb(scan.trashKb))})`}</Button>
             )}
           </Box>
         )}
@@ -641,26 +756,27 @@ export const register: Register = (on, options) => {
             {!busy && <Button key="refresh-system" variant="secondary" onPress={() => detach(refreshSystem)}>حدّث القراءة</Button>}
             {!sys ? <Text dimColor>دوس افحص أو حدّث القراءة.</Text> : (
               <Box flexDirection="column" gap={1}>
-                <Text bold>{sys.thermal === 'normal' ? 'الحرارة: طبيعية' : sys.thermal === 'throttled' ? `الحرارة: الجهاز سخن وبيبطّأ نفسه (السرعة ${ltr(`${sys.speedLimit ?? 0}%`)})` : 'الحرارة: مش معروفة'}</Text>
+                <Text bold>{platform === 'windows' ? (sys.cpuC === undefined ? 'الحرارة: مش معروفة' : `حرارة الجهاز: ${ltr(`${sys.cpuC}°C`)}`) : sys.thermal === 'normal' ? 'الحرارة: طبيعية' : sys.thermal === 'throttled' ? `الحرارة: الجهاز سخن وبيبطّأ نفسه (السرعة ${ltr(`${sys.speedLimit ?? 0}%`)})` : 'الحرارة: مش معروفة'}</Text>
                 {sys.cpuC !== undefined && <Text>حرارة المعالج: {ltr(`${sys.cpuC}°C`)}{sys.gpuC !== undefined ? ` · كارت الشاشة: ${ltr(`${sys.gpuC}°C`)}` : ''}</Text>}
                 {sys.watts !== undefined && <Text>استهلاك الطاقة: {ltr(`${sys.watts}W`)}</Text>}
                 {sys.swapKb !== undefined && <Text>Swap: {ltr(gb(sys.swapKb))}</Text>}
-                {sys.cpuC === undefined && !detectedMacmon && detectedBrew && !busy && <Button key="install-macmon" variant="secondary" onPress={() => detach(installMacmon)}>اعرض الحرارة بالدرجات</Button>}
-                {sys.cpuC === undefined && !detectedMacmon && !detectedBrew && <Text dimColor>عشان تشوف الحرارة بالدرجات نزّل Homebrew وبعدين macmon.</Text>}
+                {platform === 'macos' && sys.cpuC === undefined && !detectedMacmon && detectedBrew && !busy && <Button key="install-macmon" variant="secondary" onPress={() => detach(installMacmon)}>اعرض الحرارة بالدرجات</Button>}
+                {platform === 'macos' && sys.cpuC === undefined && !detectedMacmon && !detectedBrew && <Text dimColor>عشان تشوف الحرارة بالدرجات نزّل Homebrew وبعدين macmon.</Text>}
                 <Text>الرامات: {ltr(gb(sys.totalKb))} · فاضي {ltr(`${sys.freePct}%`)}</Text>
-                <Text dimColor>الماك بيدير الرامات لوحده، والكاش اللي فيها بيسرّع البرامج. لو عايز رام أكتر، اقفل برنامج من دول.</Text>
+                <Text dimColor>{platform === 'windows' ? 'ويندوز بيدير الرامات لوحده، مفيش تفريغ آمن ليها.' : 'الماك بيدير الرامات لوحده، والكاش اللي فيها بيسرّع البرامج. لو عايز رام أكتر، اقفل برنامج من دول.'}</Text>
                 {sys.apps.map(app => (
                   <Box key={`app-${app.name}`} flexDirection="row" flexWrap="wrap" gap={1}>
                     <Text>{app.name} · {ltr(gb(app.kb))}</Text>
                     {app.quitBy && !busy && <Button key={`quit-${app.name}`} variant="secondary" onPress={() => detach(async () => {
                       const ok = await ask(`هقفل ${app.name}. لو فيه شغل مش متسيّف البرنامج هيسألك. أكمّل؟`, 'أيوه، اقفله')
                       if (!ok) return
-                      const quit = await $.process.run(['osascript', '-e', `tell application "${app.name}" to quit`], { timeoutMs: 120000 })
+                      const quit = platform === 'windows' ? await winRun($, `$ids=@(${app.pids.filter(p => Number.isInteger(p) && p > 0).join(',')}); Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }`, 120000) : await $.process.run(['osascript', '-e', `tell application "${app.name}" to quit`], { timeoutMs: 120000 })
                       if (quit.exitCode !== 0) {
                         await update($, freedA, () => /User canceled|-128/i.test(quit.stderr) ? 'اتلغى.' : `ما اتقفلش: ${failureMessage(quit)}`)
                         return
                       }
-                      await $.process.run(['sleep', '2'])
+                      if (platform === 'windows') await winRun($, 'Start-Sleep -Seconds 2', 3000)
+                      else await $.process.run(['sleep', '2'])
                       const next = await refreshSystem()
                       const remaining = next.apps.find(a => a.name === app.name)?.kb ?? 0
                       await update($, freedA, () => `اتحدّثت القراءة بعد قفل ${app.name}، واللي فاضل منه ${ltr(gb(remaining))}.`)
@@ -674,11 +790,18 @@ export const register: Register = (on, options) => {
         {tab === 'system' && (
           <Box flexDirection="column" gap={1}>
             <Text bold>🔐 بالباسورد</Text>
-            <Text dimColor>الباسورد بيتكتب في نافذة الماك نفسها، Cleanix مابيشوفوش ولا بيحفظه.</Text>
+            <Text dimColor>{platform === 'windows' ? 'الموافقة بتظهر في نافذة ويندوز نفسها، Cleanix مابيشوفش الباسورد.' : 'الباسورد بيتكتب في نافذة الماك نفسها، Cleanix مابيشوفوش ولا بيحفظه.'}</Text>
             <Box flexDirection="row" flexWrap="wrap" gap={1}>
+              {platform === 'windows' ? <>
+                <Button key="admin-win-thermal" variant="secondary" onPress={() => detach(adminWinThermal)}>اعرض الحرارة</Button>
+                <Button key="admin-win-temp" variant="secondary" onPress={() => detach(adminWinTemp)}>امسح ملفات ويندوز المؤقتة</Button>
+                <Button key="admin-win-update" variant="secondary" onPress={() => detach(adminWinUpdates)}>امسح كاش تحديثات ويندوز</Button>
+                <Button key="admin-win-dns" variant="secondary" onPress={() => detach(adminWinDns)}>امسح كاش الـ DNS</Button>
+              </> : <>
               <Button key="admin-purge" variant="secondary" onPress={() => detach(adminPurge)}>فضّي كاش الرامات (purge)</Button>
               <Button key="admin-dns" variant="secondary" onPress={() => detach(adminDns)}>امسح كاش الـ DNS</Button>
               <Button key="admin-logs" variant="secondary" onPress={() => detach(adminLogs)}>امسح سجلات السيستم القديمة</Button>
+              </>}
             </Box>
           </Box>
         )}
@@ -705,7 +828,7 @@ export const register: Register = (on, options) => {
           </Box>
         ))}
         {tab === 'safe' && safeTotal > 0 && !busy && (
-          <Button key="remove" variant="primary" onPress={() => detach(removeChecked)}>انقل المتعلّم للسلة ({ltr(gb(safeTotal))})</Button>
+          <Button key="remove" variant="primary" onPress={() => detach(removeChecked)}>{platform === 'windows' ? `انقل المتعلّم لسلة المحذوفات (${ltr(gb(safeTotal))})` : `انقل المتعلّم للسلة (${ltr(gb(safeTotal))})`}</Button>
         )}
       </Box>
     )

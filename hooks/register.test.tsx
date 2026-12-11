@@ -137,6 +137,7 @@ test('big files and simulators parse', async () => {
 })
 
 test('the pane offers a scan before any result', async ($, on) => {
+  on('session.info', () => ({ value: { platform: 'macos', transcriptPath: '' } }))
   on('process.run', () => ({ value: { exitCode: 0, stdout: '/Users/x\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({
@@ -152,6 +153,7 @@ test('the pane offers a scan before any result', async ($, on) => {
 })
 
 test('a scan stored by the first version is declined', async ($, on) => {
+  on('session.info', () => ({ value: { platform: 'macos', transcriptPath: '' } }))
   on('process.run', () => ({ value: { exitCode: 0, stdout: '/Users/x\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('state.get', () => ({ value: { value: { disk: { totalKb: 1, usedKb: 1, freeKb: 0 }, items: [], at: '10:00' }, version: 1 } }))
   const ui = await $.ui.mount({

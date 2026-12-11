@@ -62,3 +62,10 @@ Moved items free space only after the Trash is emptied with "فرّغ السلة
 ## Settings
 
 **Protected folders**: folders never offered for deletion, relative to your home folder and separated by commas. The default is `node_modules`. Add any `node_modules` a running tool loads, such as an MCP server's. Change it from `/config`, under the plugin's name.
+# Cleanix
+
+Cleanix runs in Claude Code on macOS and Windows. Linux, WSL, and unknown platforms show an unsupported-platform message.
+
+On Windows, Cleanix shows system memory and running apps, C: disk space, large files, and cleanup tabs for safe caches, items to review, and folders to keep. Safe rules cover temporary files, browser caches, npm, pip, crash dumps, Windows internet cache, Gradle, and discovered build folders. Downloads, browser profiles, and Ollama models are review-before-cleanup items. The Windows system tab includes a UAC admin section for thermal readings, Windows temporary files, update cache, and DNS cache.
+
+Windows support has been tested with mocked commands only so far; it has not yet had a real Windows run.

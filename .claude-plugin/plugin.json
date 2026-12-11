@@ -1,7 +1,7 @@
 {
   "name": "disk-scan",
-  "version": "0.5.0",
-  "description": "Cleanix pane: system memory and thermal status, free space, cleanup lists, Homebrew cleanup and simulator runtime management",
+  "version": "0.6.0",
+  "description": "Cleanix pane for macOS and Windows: system status, disk space, safe cleanup and large file discovery",
   "types": "./types/index.d.ts",
   "userConfig": {
     "protectedFolders": {
