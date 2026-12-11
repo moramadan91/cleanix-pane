@@ -1,6 +1,77 @@
 import { expect, test } from 'claude-code/testing'
 
-import { buildCandidates, gb, isNewer, parseBig, parseDf, parseDu, parseProtected, parseSims, updLine } from './register'
+import { ADMIN_CMDS, adminArgv, buildCandidates, gb, isNewer, parseApps, parseBig, parseBrewSize, parseDf, parseDu, parseFreePct, parseMacmon, parseProtected, parseRuntimes, parseSims, parseThermal, PHOTOSHOP_PATTERN, photoshopRule, updLine } from './register'
+
+test('system parsers read memory and thermal state', async () => {
+  expect(parseFreePct('System-wide memory free percentage: 56%')).toBe(56)
+  expect(parseFreePct('no memory data')).toBe(-1)
+  expect(parseThermal('CPU_Speed_Limit = 100')).toEqual({ thermal: 'normal' })
+  expect(parseThermal('CPU_Speed_Limit = 70')).toEqual({ thermal: 'throttled', speedLimit: 70 })
+  expect(parseThermal('other output')).toEqual({ thermal: 'unknown' })
+})
+
+test('apps group by app bundle, protect Claude, and return top five', async () => {
+  const apps = parseApps([
+    '1 100 /Applications/Trello.app/Contents/Frameworks/Trello Helper (Renderer).app/Contents/MacOS/Trello Helper',
+    '2 200 /Applications/Trello.app/Contents/MacOS/Trello',
+    '3 900 /Applications/Claude.app/Contents/MacOS/Claude',
+    '4 350 /usr/bin/python3',
+    '5 500 /Applications/Zed.app/Contents/MacOS/Zed',
+    '6 400 /Applications/Slack.app/Contents/MacOS/Slack',
+    '7 300 /Applications/Safari.app/Contents/MacOS/Safari',
+    '8 250 /Applications/Mail.app/Contents/MacOS/Mail',
+  ].join('\n'), '/Users/x')
+  expect(apps[0]!.name).toBe('Claude')
+  expect(apps[0]!.quitBy).toBe(undefined)
+  expect(apps.find(a => a.name === 'Trello')?.kb).toBe(300)
+  expect(apps.find(a => a.name === 'python3')?.name).toBe('python3')
+  expect(apps).toHaveLength(5)
+  expect(apps[4]!.kb).toBeLessThan(apps[3]!.kb)
+  const mixed = parseApps([
+    '9 10 /Applications/Editor.app/Contents/MacOS/Editor',
+    '10 20 /Applications/Claude.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper',
+  ].join('\n'), '/Users/x')
+  expect(mixed[0]!.quitBy).toBe(undefined)
+  expect(parseApps('11 10 /Applications/Bad;Name.app/Contents/MacOS/Bad', '/Users/x')[0]!.quitBy).toBe(undefined)
+})
+
+test('Photoshop cache is safe only when Photoshop is closed', async () => {
+  expect(PHOTOSHOP_PATTERN).toBe('Adobe Photoshop( [0-9]+)?\\.app/Contents/MacOS/')
+  expect(photoshopRule(false)).toEqual({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: 'Photoshop بيبنيه تاني', cat: 'safe' })
+  expect(photoshopRule(true).cat).toBe('decide')
+})
+
+test('Homebrew cleanup size parses common units', async () => {
+  expect(parseBrewSize('This cleanup would free approximately 344.6MB')).toBe(Math.round(344.6 * 1024))
+  expect(parseBrewSize('free approximately 1.5GB')).toBe(1572864)
+  expect(parseBrewSize('free approximately 1,024.5TB')).toBe(Math.round(1024.5 * 1073741824))
+  expect(parseBrewSize('nothing to clean')).toBe(0)
+})
+
+test('deletable runtimes include duplicate and recent notes', async () => {
+  const runtimes = parseRuntimes(JSON.stringify({
+    a: { identifier: 'a', version: '27.0', build: 'A', sizeBytes: 2048, deletable: true, lastUsedAt: '2026-12-10T00:00:00Z' },
+    b: { identifier: 'b', version: '27.0', build: 'B', sizeBytes: 1024, deletable: true },
+    c: { identifier: 'c', version: '26.0', build: 'C', sizeBytes: 1024, deletable: false },
+    d: { identifier: 'd', version: '25.0', build: 'D', sizeBytes: 1024, deletable: true, lastUsedAt: '2026-11-20T00:00:00Z' },
+  }), new Date('2026-12-11T00:00:00Z'))
+  expect(runtimes).toHaveLength(3)
+  expect(runtimes[0]!.note).toBe('نسخة مكررة من نفس الإصدار، مسح واحدة منهم آمن')
+  expect(runtimes[2]!.note).toBe('اتستخدم قريب، سيبه لو بتشغّل سيميوليتور عليه')
+  const withoutIds = parseRuntimes(JSON.stringify({ a: { version: '1', deletable: true }, b: { identifier: 'b', version: '', deletable: true } }), new Date())
+  expect(withoutIds).toHaveLength(1)
+  expect(withoutIds[0]!.note).not.toContain('مكررة')
+})
+
+test('macmon temperatures, power and swap parse defensively', async () => {
+  expect(parseMacmon('{"temp":{"cpu_temp_avg":52.4,"gpu_temp_avg":47.0},"memory":{"ram_total":25769803776,"ram_usage":12000000000,"swap_total":2147483648,"swap_usage":1288490188},"all_power":8.13}')).toEqual({ cpuC: 52.4, gpuC: 47, watts: 8.13, swapKb: 1288490188 / 1024 })
+  expect(parseMacmon('garbage')).toEqual({})
+})
+
+test('admin commands use escaped AppleScript string literals', async () => {
+  expect(adminArgv('/bin/echo a"b\\c', 'Cleanix "admin"')).toEqual(['osascript', '-e', 'do shell script "/bin/echo a\\"b\\\\c" with administrator privileges with prompt "Cleanix \\"admin\\""'])
+  expect(Object.values(ADMIN_CMDS).every(cmd => !cmd.includes('${'))).toBe(true)
+})
 
 test('protected and non-build folders are never offered as safe', async () => {
   const rules = buildCandidates('/h', [

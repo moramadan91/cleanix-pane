@@ -1,13 +1,19 @@
 # Cleanix pane
 
-A Claude Code pane that scans a Mac's disk and sorts what takes space into four tabs:
+A macOS-only Claude Code pane with Egyptian Arabic UI that scans the system and disk, sorting what takes space into five tabs:
 
-- **Safe**: caches, `node_modules`, `.next` and Rust build output. Tick items and move them to the Trash after a confirmation.
+- **System**: RAM use, thermal state, and the five apps using the most memory; quit eligible apps normally.
+
+- **Safe**: Chrome, Brave, Adobe, pip and Xcode caches, old logs, `node_modules`, `.next`, Rust build output and Homebrew's old versions. Tick items and move safe files to the Trash after a confirmation; Homebrew runs `brew cleanup` directly.
 - **Big files**: any file over 1 GB in your home folder, with a button that shows it in Finder.
-- **Your call**: each Xcode simulator with its size and a button that deletes it (`xcrun simctl delete`), plus Ollama models, browser data and Downloads.
+- **Your call**: Xcode simulators and deletable simulator runtimes, plus Ollama models, browser data and Downloads.
 - **Keep**: tool settings and app data, shown so you know where the space went.
 
 A separate button empties the Trash, after a confirmation, since moved items free space only then. The UI is in Egyptian Arabic.
+
+RAM is managed by macOS. The System tab shows memory use and thermal state. For temperatures in degrees, Cleanix uses the optional, sudoless `macmon` Homebrew formula. If Homebrew is installed and `macmon` is missing, press **اعرض الحرارة بالدرجات** to install it after confirmation.
+
+The System tab also has a **🔐 بالباسورد** section for purging the RAM cache, flushing DNS, and removing old system logs. When macOS asks for administrator access, enter the password only in macOS's own dialog; Cleanix never sees or saves it. Purging asks macOS to clear cached RAM, which macOS will refill as needed and can make the Mac feel slower briefly.
 
 ## Install
 

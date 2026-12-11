@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Cat, Disk, Item, Scan, Upd } from '../types'
+import type { Cat, Disk, Item, Scan, Sys, Upd } from '../types'
 
 const PANE = 'disk-scan'
 const TITLE = 'Cleanix'
@@ -12,6 +12,7 @@ const tabA = atom({ plugin: 'disk-scan', key: 'tab' } as const, 'safe' as Cat, {
 const checkedA = atom({ plugin: 'disk-scan', key: 'checked' } as const, [] as string[], { shape: 'checked-1' })
 const freedA = atom({ plugin: 'disk-scan', key: 'freed' } as const, '', { shape: 'freed-1' })
 const updA = atom({ plugin: 'disk-scan', key: 'upd' } as const, { step: 'idle' } as Upd, { shape: 'upd-1' })
+const sysA = atom({ plugin: 'disk-scan', key: 'sys' } as const, null as Sys | null, { shape: 'sys-2' })
 
 const REPO = 'moramadan91/cleanix-pane'
 const MARKETPLACE = 'cleanix-pane'
@@ -25,6 +26,12 @@ const RULES: Rule[] = [
   { rel: '.cache/uv', label: 'كاش uv', note: 'بيتحمّل تاني', cat: 'safe' },
   { rel: '.cache/hyperframes', label: 'كاش HyperFrames', note: 'بيتحمّل تاني', cat: 'safe' },
   { rel: 'Library/Caches/Adobe', label: 'كاش Adobe', note: 'Adobe بيبنيه تاني', cat: 'safe' },
+  { rel: 'Library/Caches/Google', label: 'كاش Chrome', note: 'Chrome بيبنيه تاني', cat: 'safe' },
+  { rel: 'Library/Caches/BraveSoftware', label: 'كاش Brave', note: 'Brave بيبنيه تاني', cat: 'safe' },
+  { rel: 'Library/Logs', label: 'سجلات البرامج', note: 'ملفات log قديمة، آمنة', cat: 'safe' },
+  { rel: 'Library/Developer/Xcode/DerivedData', label: 'كاش Xcode (DerivedData)', note: 'بيتبني تاني مع أول build', cat: 'safe' },
+  { rel: 'Library/Caches/pip', label: 'كاش pip', note: 'pip بيبنيه تاني', cat: 'safe' },
+  { rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: '', cat: 'safe' },
   { rel: '.ollama/models', label: 'موديلات Ollama', note: 'امسح موديل بـ ollama rm', cat: 'decide' },
   { rel: 'Library/Application Support/Google/Chrome', label: 'بيانات Chrome', note: 'امسحها من جوه Chrome', cat: 'decide' },
   { rel: 'Library/Application Support/BraveSoftware', label: 'بيانات Brave', note: 'امسحها من جوه Brave', cat: 'decide' },
@@ -43,6 +50,88 @@ export const gb = (kb: number) =>
   kb >= 1048576 ? `${(kb / 1048576).toFixed(1)}GB` : `${Math.round(kb / 1024)}MB`
 // Keeps a number left-to-right inside an Arabic line, so "12GB" doesn't flip around the words.
 const ltr = (s: string) => `⁦${s}⁩`
+
+export const parseFreePct = (out: string) => {
+  const match = out.match(/System-wide memory free percentage:\s*(\d+(?:\.\d+)?)%/)
+  return match ? Number(match[1]) : -1
+}
+export const PHOTOSHOP_PATTERN = 'Adobe Photoshop( [0-9]+)?\\.app/Contents/MacOS/'
+export const parseMacmon = (out: string): Pick<Sys, 'cpuC' | 'gpuC' | 'watts' | 'swapKb'> => {
+  try {
+    const data = JSON.parse(out) as { temp?: { cpu_temp_avg?: unknown; gpu_temp_avg?: unknown }; all_power?: unknown; sys_power?: unknown; memory?: { swap_usage?: unknown } }
+    const result: Pick<Sys, 'cpuC' | 'gpuC' | 'watts' | 'swapKb'> = {}
+    const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+    if (finite(data.temp?.cpu_temp_avg)) result.cpuC = data.temp.cpu_temp_avg
+    if (finite(data.temp?.gpu_temp_avg)) result.gpuC = data.temp.gpu_temp_avg
+    const watts = finite(data.all_power) ? data.all_power : data.sys_power
+    if (finite(watts)) result.watts = watts
+    if (finite(data.memory?.swap_usage)) result.swapKb = data.memory.swap_usage / 1024
+    return result
+  } catch { return {} }
+}
+export const ADMIN_CMDS = {
+  purge: '/usr/sbin/purge',
+  dns: '/usr/bin/dscacheutil -flushcache; /usr/bin/killall -HUP mDNSResponder',
+  logs: "/usr/bin/find /private/var/log -name '*.gz' -type f -delete; /usr/bin/find /Library/Logs/DiagnosticReports -type f -mtime +7 -delete",
+} as const
+export const adminArgv = (cmd: string, prompt: string) => {
+  const shell = cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const message = prompt.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return ['osascript', '-e', `do shell script "${shell}" with administrator privileges with prompt "${message}"`]
+}
+export const failureMessage = (result: { stderr: string; stdout: string; exitCode: number }) =>
+  result.stderr.trim().split('\n')[0] || result.stdout.trim().split('\n')[0] || `exit ${result.exitCode}`
+export const parseThermal = (out: string): Pick<Sys, 'thermal' | 'speedLimit'> => {
+  const match = out.match(/CPU_Speed_Limit\s*=\s*(\d+)/)
+  if (match) {
+    const speedLimit = Number(match[1])
+    return speedLimit < 100 ? { thermal: 'throttled', speedLimit } : { thermal: 'normal' }
+  }
+  return out.includes('No thermal warning level has been recorded') ? { thermal: 'normal' } : { thermal: 'unknown' }
+}
+export const parseApps = (out: string, home: string): Sys['apps'] => {
+  const groups = new Map<string, { name: string; kb: number; pids: number[]; paths: string[]; bundle: boolean }>()
+  for (const line of out.split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)
+    if (!match) continue
+    const pid = Number(match[1]), kb = Number(match[2]), path = match[3]!
+    const roots = ['/Applications/', `${home}/Applications/`]
+    let name = ''
+    for (const root of roots) {
+      if (!path.startsWith(root)) continue
+      const segment = path.slice(root.length).split('/')[0] ?? ''
+      if (segment.endsWith('.app')) { name = segment.slice(0, -4); break }
+    }
+    const bundle = Boolean(name)
+    if (!name) name = path.split('/').pop() ?? path
+    const old = groups.get(name) ?? { name, kb: 0, pids: [], paths: [], bundle: false }
+    old.kb += kb; old.pids.push(pid); old.paths.push(path); old.bundle ||= bundle
+    groups.set(name, old)
+  }
+  return [...groups.values()].map(app => {
+    const unsafe = app.paths.some(path => path.includes('/Claude.app/') || /claude/i.test(path.split('/').pop() ?? '')) || ['Finder', 'WindowServer', 'kernel_task', 'loginwindow'].includes(app.name)
+    const safeName = /^[A-Za-z0-9 ._()+-]+$/.test(app.name)
+    return { name: app.name, kb: app.kb, pids: app.pids, ...(app.bundle && !unsafe && safeName ? { quitBy: app.name } : {}) }
+  }).sort((a, b) => b.kb - a.kb).slice(0, 5)
+}
+export const photoshopRule = (isRunning: boolean): Rule => ({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: isRunning ? 'Photoshop مفتوح دلوقتي. اقفله وافحص تاني عشان تقدر تمسحه.' : 'Photoshop بيبنيه تاني', cat: isRunning ? 'decide' : 'safe' })
+export const parseBrewSize = (out: string) => {
+  const match = out.replace(/,/g, '').match(/free approximately\s+([\d.]+)\s*(B|KB|MB|GB|TB)\b/i)
+  if (!match) return 0
+  const n = Number(match[1]), unit = match[2]!.toUpperCase()
+  return Math.round(n * (unit === 'TB' ? 1073741824 : unit === 'GB' ? 1048576 : unit === 'MB' ? 1024 : unit === 'KB' ? 1 : 1 / 1024))
+}
+type RuntimeJson = Record<string, { identifier?: string; version?: string; build?: string; sizeBytes?: number; deletable?: boolean; lastUsedAt?: string }>
+export const parseRuntimes = (json: string, now: Date): Item[] => {
+  const data = JSON.parse(json) as RuntimeJson
+  const entries = Object.values(data)
+  return entries.filter(r => r.deletable === true && Boolean(r.identifier)).map(r => {
+    const version = r.version ?? '', identifier = r.identifier ?? ''
+    const duplicate = Boolean(version) && entries.some(other => other !== r && Boolean(other.version) && other.version === version)
+    const used = r.lastUsedAt ? now.getTime() - new Date(r.lastUsedAt).getTime() <= 30 * 86400000 && now.getTime() >= new Date(r.lastUsedAt).getTime() : false
+    return { path: `runtime:${identifier}`, label: `runtime iOS ${version} (${r.build ?? ''})`, note: duplicate ? 'نسخة مكررة من نفس الإصدار، مسح واحدة منهم آمن' : used ? 'اتستخدم قريب، سيبه لو بتشغّل سيميوليتور عليه' : 'مااتستخدمش من فترة', kb: Math.round((r.sizeBytes ?? 0) / 1024), cat: 'decide' as const, runtimeId: identifier }
+  })
+}
 
 export const parseProtected = (value: unknown) =>
   String(value ?? 'node_modules').split(',').map(s => s.trim().replace(/^~?\/+|\/+$/g, '')).filter(Boolean)
@@ -120,6 +209,8 @@ export const parseSims = (json: string, home: string): Item[] => {
 }
 
 let home = ''
+let detectedBrew = ''
+let detectedMacmon = ''
 
 export const updLine = (u: Upd, isInstalled: boolean) => {
   const v = u.version ? ltr(u.version) : ''
@@ -156,12 +247,31 @@ export const register: Register = (on, options) => {
     const busy = await read($, busyA)
     const tab = await read($, tabA)
     const checked = await read($, checkedA)
+    const sys = await read($, sysA)
     const freed = await read($, freedA)
     home ||= (await $.process.run(['printenv', 'HOME'])).stdout.trim()
     const trash = `${home}/.Trash`
 
     const disk = async () => parseDf((await $.process.run(['df', '-k', '/System/Volumes/Data'])).stdout)
     const ask = (q: string, yes: string) => $.ui.ask(q, [yes, 'لا']).then(a => a === yes, () => false)
+    const readSystem = async () => {
+      const [mem, pressure, therm, ps] = await Promise.all([
+        $.process.run(['sysctl', '-n', 'hw.memsize']),
+        $.process.run(['memory_pressure']),
+        $.process.run(['pmset', '-g', 'therm']),
+        $.process.run(['ps', '-axmo', 'pid=,rss=,comm=']),
+      ])
+      detectedMacmon = ''
+      for (const path of ['/opt/homebrew/bin/macmon', '/usr/local/bin/macmon']) {
+        if ((await $.process.run(['test', '-x', path])).exitCode === 0) { detectedMacmon = path; break }
+      }
+      const macmon = detectedMacmon ? await $.process.run([detectedMacmon, 'pipe', '-s', '1', '-i', '500'], { timeoutMs: 15000 }).catch(() => null) : null
+      const measurements = macmon?.exitCode === 0 ? parseMacmon(macmon.stdout) : {}
+      const parsed = parseThermal(therm.stdout)
+      const value: Sys = { at: new Date().toTimeString().slice(0, 5), totalKb: Math.round(Number(mem.stdout.trim()) / 1024), freePct: parseFreePct(pressure.stdout), ...parsed, ...measurements, apps: parseApps(ps.stdout, home) }
+      await update($, sysA, () => value)
+      return value
+    }
     const afterDelete = async (gone: string[], extraTrashKb: number) => {
       const before = scan!.disk.freeKb
       const now = await disk()
@@ -177,7 +287,8 @@ export const register: Register = (on, options) => {
     const runScan = async () => {
       await update($, busyA, () => 'بدوّر على الفولدرات والملفات الكبيرة…')
       try {
-        const [found, big, sims] = await Promise.all([
+        await readSystem()
+        const [found, big, sims, runtimes, photoshop, brewPath] = await Promise.all([
           $.process.run(
             ['find', home, '-maxdepth', '6', '-type', 'd',
               '(', '-name', 'node_modules', '-o', '-name', '.next', '-o', '-name', 'target', ')',
@@ -191,16 +302,29 @@ export const register: Register = (on, options) => {
             { timeoutMs: 600000 },
           ),
           $.process.run(['xcrun', 'simctl', 'list', 'devices', '-j']).catch(() => null),
+          $.process.run(['xcrun', 'simctl', 'runtime', 'list', '-j']).catch(() => null),
+          $.process.run(['pgrep', '-f', PHOTOSHOP_PATTERN]).catch(() => ({ exitCode: 2, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false })),
+          (async () => {
+            for (const path of ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'])
+              if ((await $.process.run(['test', '-x', path])).exitCode === 0) return path
+            return ''
+          })(),
         ])
-        const rules = buildCandidates(home, found.stdout.split('\n').filter(Boolean), protectedRels)
+        detectedBrew = brewPath
+        const rules = buildCandidates(home, found.stdout.split('\n').filter(Boolean), protectedRels).map(r => r.rel === 'Library/Caches/com.adobe.Photoshop' ? photoshopRule(photoshop.exitCode !== 1) : r)
         await update($, busyA, () => `بقيس ${rules.length} فولدر…`)
         const du = await $.process.run(['du', '-sk', trash, ...rules.map(r => `${home}/${r.rel}`)], { timeoutMs: 600000 })
         const sizes = parseDu(du.stdout)
         const simItems = sims?.exitCode === 0 ? parseSims(sims.stdout, home) : []
+        const runtimeItems = runtimes?.exitCode === 0 ? parseRuntimes(runtimes.stdout, new Date()) : []
+        const brewResult = brewPath ? await $.process.run([brewPath, 'cleanup', '-n'], { timeoutMs: 120000 }).catch(() => null) : null
+        const brewKb = brewResult?.exitCode === 0 ? parseBrewSize(brewResult.stdout) : 0
         const items: Item[] = [
           ...rules.map(r => ({ path: `${home}/${r.rel}`, label: r.label, note: r.note, cat: r.cat, kb: sizes.get(`${home}/${r.rel}`) ?? -1 })),
           ...parseBig(big.stdout, home),
           ...simItems,
+          ...runtimeItems,
+          ...(brewKb > 1024 ? [{ path: 'brew:cleanup', label: 'نسخ Homebrew القديمة', note: 'brew cleanup بيمسح النسخ القديمة بس', kb: brewKb, cat: 'safe' as const, action: 'brew' as const }] : []),
         ]
           .filter(i => i.kb > 1024)
           .sort((a, b) => b.kb - a.kb)
@@ -224,15 +348,27 @@ export const register: Register = (on, options) => {
       const ok = await ask(`هنقل ${ltr(gb(total))} للسلة: ${picked.map(i => i.label).join('، ')}. أكمّل؟`, 'أيوه، انقل للسلة')
       if (!ok) return
       const stamp = Date.now()
+      let brewFreed = 0
+      const gone: string[] = []
+      let movedKb = 0
       try {
         for (const item of picked) {
           await update($, busyA, () => `بنقل ${item.label}…`)
+          if (item.action === 'brew') {
+            const brew = ['/opt/homebrew/bin/brew', '/usr/local/bin/brew']
+            const executable = (await Promise.all(brew.map(async p => ({ p, ok: (await $.process.run(['test', '-x', p])).exitCode === 0 })))).find(x => x.ok)?.p
+            if (!executable) continue
+            const result = await $.process.run([executable, 'cleanup'], { timeoutMs: 600000 })
+            if (result.exitCode === 0) { brewFreed += item.kb; gone.push(item.path) }
+            continue
+          }
           const name = item.path.split('/').slice(-2).join('-')
-          await $.process.run(['mv', item.path, `${trash}/${name}-${stamp}`], { timeoutMs: 600000 })
+          const result = await $.process.run(['mv', item.path, `${trash}/${name}-${stamp}`], { timeoutMs: 600000 })
+          if (result.exitCode === 0) { gone.push(item.path); movedKb += item.kb }
         }
-        await afterDelete(picked.map(i => i.path), total)
+        await afterDelete(gone, movedKb)
         await update($, checkedA, () => [])
-        await update($, freedA, () => `اتنقل ${ltr(gb(total))} للسلة. فرّغ السلة عشان المساحة تفضى.`)
+        await update($, freedA, () => `${movedKb ? `اتنقل ${ltr(gb(movedKb))} للسلة. فرّغ السلة عشان المساحة تفضى.` : ''}${brewFreed ? ` اتحرر ${ltr(gb(brewFreed))} من Homebrew.` : ''}`)
       } finally {
         await update($, busyA, () => '')
       }
@@ -259,7 +395,7 @@ export const register: Register = (on, options) => {
       try {
         const done = await $.process.run(['xcrun', 'simctl', 'delete', item.udid!], { timeoutMs: 120000 })
         if (done.exitCode !== 0) {
-          await update($, freedA, () => `ما اتمسحش: ${done.stderr.trim().split('\n')[0]}`)
+          await update($, freedA, () => `ما اتمسحش: ${failureMessage(done)}`)
           return
         }
         const gained = await afterDelete([item.path], 0)
@@ -269,7 +405,68 @@ export const register: Register = (on, options) => {
       }
     }
 
-    const reveal = (path: string) => $.process.run(['open', '-R', path])
+    const deleteRuntime = async (item: Item) => {
+      const size = ltr(gb(item.kb))
+      const ok = await ask(`همسح ${item.label} (${size}). السيميوليتورات اللي عليه مش هتشتغل لحد ما تحمّله تاني من Xcode. أكمّل؟`, 'أيوه، امسحه')
+      if (!ok) return
+      await update($, busyA, () => `بمسح ${item.label}…`)
+      try {
+        const result = await $.process.run(['xcrun', 'simctl', 'runtime', 'delete', item.runtimeId!], { timeoutMs: 300000 })
+        if (result.exitCode !== 0) {
+          await update($, freedA, () => `ما اتمسحش: ${failureMessage(result)}`)
+          return
+        }
+        const gained = await afterDelete([item.path], 0)
+        await update($, freedA, () => `فضّيت ${ltr(gb(Math.max(0, gained)))}.`)
+      } finally { await update($, busyA, () => '') }
+    }
+
+    const reveal = async (path: string) => {
+      const result = await $.process.run(['open', '-R', path])
+      if (result.exitCode !== 0) await update($, freedA, () => `ما قدرتش أفتح Finder: ${failureMessage(result)}`)
+    }
+    const runAdmin = async (cmd: string, prompt: string) => {
+      const result = await $.process.run(adminArgv(cmd, prompt), { timeoutMs: 120000 })
+      if (result.exitCode !== 0 && /User canceled|-128/i.test(result.stderr)) {
+        await update($, freedA, () => 'اتلغى.')
+        return null
+      }
+      if (result.exitCode !== 0) {
+        await update($, freedA, () => `ما تمّش: ${failureMessage(result)}`)
+        return null
+      }
+      return result
+    }
+    const adminPurge = async () => {
+      if (!await ask('هيفضّي الكاش اللي في الرامات. الماك ممكن يبطّأ شوية لحد ما يرجع يملاه. أكمّل؟', 'أيوه، فضّيها')) return
+      const before = await readSystem()
+      if (!await runAdmin(ADMIN_CMDS.purge, 'Cleanix محتاج صلاحية الأدمن لتفريغ كاش الرامات.')) return
+      const after = await readSystem()
+      await update($, freedA, () => `فضي قبل ${ltr(`${before.freePct}%`)} · بعد ${ltr(`${after.freePct}%`)}`)
+    }
+    const adminDns = async () => {
+      if (!await ask('هيمسح كاش الـ DNS. أكمّل؟', 'أيوه، امسحه')) return
+      if (await runAdmin(ADMIN_CMDS.dns, 'Cleanix محتاج صلاحية الأدمن لمسح كاش DNS.')) await update($, freedA, () => 'اتمسح كاش الـ DNS.')
+    }
+    const adminLogs = async () => {
+      if (!await ask('هيمسح ملفات log القديمة المضغوطة في السيستم وتقارير الأعطال الأقدم من أسبوع. أكمّل؟', 'أيوه، امسحها')) {
+        return
+      }
+      if (await runAdmin(ADMIN_CMDS.logs, 'Cleanix محتاج صلاحية الأدمن لمسح السجلات القديمة.')) {
+        await update($, freedA, () => 'اتمسحت السجلات القديمة.')
+        const now = await disk()
+        await update($, scanA, s => s && { ...s, disk: now })
+      }
+    }
+    const installMacmon = async () => {
+      if (!detectedBrew || !await ask('هنزّل macmon من Homebrew (أداة مجانية مفتوحة المصدر بتقرا حرارة المعالج من غير باسورد). أكمّل؟', 'أيوه، نزّله')) return
+      await update($, busyA, () => 'بينزّل macmon…')
+      try {
+        const result = await $.process.run([detectedBrew, 'install', 'macmon'], { timeoutMs: 600000 })
+        if (result.exitCode !== 0) { await update($, freedA, () => `ما اتنزّلش: ${failureMessage(result)}`); return }
+        await readSystem()
+      } finally { await update($, busyA, () => '') }
+    }
 
     const upd = await read($, updA)
     // An install from the marketplace lives in the plugin cache; a folder Claude loads from disk does not.
@@ -317,7 +514,7 @@ export const register: Register = (on, options) => {
     const filled = d ? Math.round((d.usedKb / d.totalKb) * width) : 0
     const items = (scan?.items ?? []).filter(i => i.cat === tab)
     const safeTotal = (scan?.items ?? []).filter(i => i.cat === 'safe' && checked.includes(i.path)).reduce((s, i) => s + i.kb, 0)
-    const tabs: [Cat, string][] = [['safe', '🟢 آمن'], ['big', '📦 ملفات كبيرة'], ['decide', '🟡 قرارك'], ['keep', '🔴 سيبه']]
+    const tabs: [Cat, string][] = [['system', '🖥️ السيستم'], ['safe', '🟢 آمن'], ['big', '📦 ملفات كبيرة'], ['decide', '🟡 قرارك'], ['keep', '🔴 سيبه']]
 
     return (
       <Box flexDirection="column" gap={1} paddingX={1}>
@@ -356,15 +553,63 @@ export const register: Register = (on, options) => {
             ))}
           </Box>
         )}
-        {scan && items.length === 0 && <Text dimColor>مفيش حاجة هنا.</Text>}
+        {scan && tab !== 'system' && items.length === 0 && <Text dimColor>مفيش حاجة هنا.</Text>}
+        {tab === 'system' && (
+          <Box flexDirection="column" gap={1}>
+            {!busy && <Button key="refresh-system" variant="secondary" onPress={() => detach(readSystem)}>حدّث القراءة</Button>}
+            {!sys ? <Text dimColor>دوس افحص أو حدّث القراءة.</Text> : (
+              <Box flexDirection="column" gap={1}>
+                <Text bold>{sys.thermal === 'normal' ? 'الحرارة: طبيعية' : sys.thermal === 'throttled' ? `الحرارة: الجهاز سخن وبيبطّأ نفسه (السرعة ${ltr(`${sys.speedLimit ?? 0}%`)})` : 'الحرارة: مش معروفة'}</Text>
+                {sys.cpuC !== undefined && <Text>حرارة المعالج: {ltr(`${sys.cpuC}°C`)}{sys.gpuC !== undefined ? ` · كارت الشاشة: ${ltr(`${sys.gpuC}°C`)}` : ''}</Text>}
+                {sys.watts !== undefined && <Text>استهلاك الطاقة: {ltr(`${sys.watts}W`)}</Text>}
+                {sys.swapKb !== undefined && <Text>Swap: {ltr(gb(sys.swapKb))}</Text>}
+                {sys.cpuC === undefined && !detectedMacmon && detectedBrew && !busy && <Button key="install-macmon" variant="secondary" onPress={() => detach(installMacmon)}>اعرض الحرارة بالدرجات</Button>}
+                {sys.cpuC === undefined && !detectedMacmon && !detectedBrew && <Text dimColor>عشان تشوف الحرارة بالدرجات نزّل Homebrew وبعدين macmon.</Text>}
+                <Text>الرامات: {ltr(gb(sys.totalKb))} · فاضي {ltr(`${sys.freePct}%`)}</Text>
+                <Text dimColor>الماك بيدير الرامات لوحده، والكاش اللي فيها بيسرّع البرامج. لو عايز رام أكتر، اقفل برنامج من دول.</Text>
+                {sys.apps.map(app => (
+                  <Box key={`app-${app.name}`} flexDirection="row" flexWrap="wrap" gap={1}>
+                    <Text>{app.name} · {ltr(gb(app.kb))}</Text>
+                    {app.quitBy && !busy && <Button key={`quit-${app.name}`} variant="secondary" onPress={() => detach(async () => {
+                      const ok = await ask(`هقفل ${app.name}. لو فيه شغل مش متسيّف البرنامج هيسألك. أكمّل؟`, 'أيوه، اقفله')
+                      if (!ok) return
+                      const quit = await $.process.run(['osascript', '-e', `tell application "${app.name}" to quit`], { timeoutMs: 120000 })
+                      if (quit.exitCode !== 0) {
+                        await update($, freedA, () => /User canceled|-128/i.test(quit.stderr) ? 'اتلغى.' : `ما اتقفلش: ${failureMessage(quit)}`)
+                        return
+                      }
+                      await $.process.run(['sleep', '2'])
+                      const next = await readSystem()
+                      const remaining = next.apps.find(a => a.name === app.name)?.kb ?? 0
+                      await update($, freedA, () => `اتحدّثت القراءة بعد قفل ${app.name}، واللي فاضل منه ${ltr(gb(remaining))}.`)
+                    })}>اقفله</Button>}
+                  </Box>
+                ))}
+              </Box>
+            )}
+          </Box>
+        )}
+        {tab === 'system' && (
+          <Box flexDirection="column" gap={1}>
+            <Text bold>🔐 بالباسورد</Text>
+            <Text dimColor>الباسورد بيتكتب في نافذة الماك نفسها، Cleanix مابيشوفوش ولا بيحفظه.</Text>
+            <Box flexDirection="row" flexWrap="wrap" gap={1}>
+              <Button key="admin-purge" variant="secondary" onPress={() => detach(adminPurge)}>فضّي كاش الرامات (purge)</Button>
+              <Button key="admin-dns" variant="secondary" onPress={() => detach(adminDns)}>امسح كاش الـ DNS</Button>
+              <Button key="admin-logs" variant="secondary" onPress={() => detach(adminLogs)}>امسح سجلات السيستم القديمة</Button>
+            </Box>
+          </Box>
+        )}
         {items.map(item => (
           <Box flexDirection="column">
             {item.cat === 'safe' ? (
               <Button key={`pick-${item.path}`} plain onPress={() => toggle(item.path)}>
                 {checked.includes(item.path) ? '☑' : '☐'} {item.label} · {ltr(gb(item.kb))}
               </Button>
+            ) : item.action === 'brew' || item.runtimeId ? (
+              <Text>{item.label} · {ltr(gb(item.kb))}</Text>
             ) : (
-              <Button key={`open-${item.path}`} plain onPress={() => reveal(item.path)}>
+              <Button key={`open-${item.path}`} plain onPress={() => detach(() => reveal(item.path))}>
                 {item.label} · {ltr(gb(item.kb))} ↗
               </Button>
             )}
@@ -372,6 +617,7 @@ export const register: Register = (on, options) => {
             {item.udid && !busy && (
               <Button key={`sim-${item.udid}`} variant="secondary" onPress={() => detach(() => deleteSim(item))}>امسح الجهاز ده</Button>
             )}
+            {item.runtimeId && !busy && <Button key={`rt-${item.runtimeId}`} variant="secondary" onPress={() => detach(() => deleteRuntime(item))}>امسح الـ runtime</Button>}
           </Box>
         ))}
         {tab === 'safe' && safeTotal > 0 && !busy && (

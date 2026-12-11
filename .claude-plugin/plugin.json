@@ -1,7 +1,7 @@
 {
   "name": "disk-scan",
-  "version": "0.3.0",
-  "description": "Cleanix pane: free space, safe/big files/decide/keep lists, move safe items to Trash, delete simulators",
+  "version": "0.4.0",
+  "description": "Cleanix pane: system memory and thermal status, free space, cleanup lists, Homebrew cleanup and simulator runtime management",
   "types": "./types/index.d.ts",
   "userConfig": {
     "protectedFolders": {
