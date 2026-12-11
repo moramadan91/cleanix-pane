@@ -1,6 +1,6 @@
 {
   "name": "disk-scan",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Cleanix pane: system memory and thermal status, free space, cleanup lists, Homebrew cleanup and simulator runtime management",
   "types": "./types/index.d.ts",
   "userConfig": {

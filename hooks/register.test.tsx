@@ -37,8 +37,8 @@ test('apps group by app bundle, protect Claude, and return top five', async () =
 
 test('Photoshop cache is safe only when Photoshop is closed', async () => {
   expect(PHOTOSHOP_PATTERN).toBe('Adobe Photoshop( [0-9]+)?\\.app/Contents/MacOS/')
-  expect(photoshopRule(false)).toEqual({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: 'Photoshop بيبنيه تاني', cat: 'safe' })
-  expect(photoshopRule(true).cat).toBe('decide')
+  expect(photoshopRule(false)).toEqual({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: 'Photoshop بيبنيه تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' })
+  expect(photoshopRule(true)).toEqual({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: 'Photoshop مفتوح دلوقتي. اقفله وافحص تاني عشان تقدر تمسحه.', cat: 'decide', ifDel: 'اقفل Photoshop الأول. بعد المسح Photoshop بيبنيه تاني، وأول فتح ممكن يبقى أبطأ شوية.', ifKeep: 'Photoshop بيستخدمه عشان يفتح ملفاتك أسرع.' })
 })
 
 test('Homebrew cleanup size parses common units', async () => {
@@ -57,6 +57,8 @@ test('deletable runtimes include duplicate and recent notes', async () => {
   }), new Date('2026-12-11T00:00:00Z'))
   expect(runtimes).toHaveLength(3)
   expect(runtimes[0]!.note).toBe('نسخة مكررة من نفس الإصدار، مسح واحدة منهم آمن')
+  expect(runtimes[0]!.ifDel).toBe('تفضى ⁦0MB⁩، والسيميوليتورات هتشتغل على النسخة التانية من نفس الإصدار.')
+  expect(runtimes[0]!.ifKeep).toBe('نسختين من نفس الإصدار، واحدة منهم مساحة على الفاضي.')
   expect(runtimes[2]!.note).toBe('اتستخدم قريب، سيبه لو بتشغّل سيميوليتور عليه')
   const withoutIds = parseRuntimes(JSON.stringify({ a: { version: '1', deletable: true }, b: { identifier: 'b', version: '', deletable: true } }), new Date())
   expect(withoutIds).toHaveLength(1)
@@ -88,6 +90,7 @@ test('protected and non-build folders are never offered as safe', async () => {
   expect(rels.includes('game/target')).toBe(false)
   expect(rels.includes('shop/node_modules')).toBe(true)
   expect(rels.includes('app/src-tauri/target')).toBe(true)
+  expect(rules.find(r => r.rel === 'shop/node_modules')?.ifDel).toBe('المشروع مش هيشتغل لحد ما تكتب npm install جواه.')
   expect(rules.find(r => r.rel === '.claude')?.cat).toBe('keep')
   expect(rules.some(r => r.rel === '.Trash')).toBe(false)
 })
@@ -110,7 +113,7 @@ test('big files and simulators parse', async () => {
   const sims = parseSims(JSON.stringify({
     devices: {
       'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4': [
-        { udid: 'U1', name: 'iPhone Duo', state: 'Shutdown', dataPathSize: 2097152 },
+        { udid: 'U1', name: 'iPhone Duo', state: 'Booted', dataPathSize: 2097152 },
       ],
     },
   }), '/h')
@@ -118,6 +121,8 @@ test('big files and simulators parse', async () => {
   expect(sims[0]!.udid).toBe('U1')
   expect(sims[0]!.kb).toBe(2048)
   expect(sims[0]!.path).toBe('/h/Library/Developer/CoreSimulator/Devices/U1')
+  expect(sims[0]!.ifDel).toBe('الجهاز يختفي من Xcode ومعاه التطبيقات والبيانات التجريبية اللي جواه. تقدر تعمل جهاز جديد فاضي في أي وقت.')
+  expect(sims[0]!.ifKeep).toBe('تطبيقاتك وبياناتك التجريبية فاضلة عليه.')
 })
 
 test('the pane offers a scan before any result', async ($, on) => {

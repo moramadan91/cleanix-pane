@@ -6,7 +6,7 @@ import type { Cat, Disk, Item, Scan, Sys, Upd } from '../types'
 const PANE = 'disk-scan'
 const TITLE = 'Cleanix'
 // Bump a shape when its value's fields change: an older stored value is then declined.
-const scanA = atom({ plugin: 'disk-scan', key: 'scan' } as const, null as Scan | null, { shape: 'scan-2' })
+const scanA = atom({ plugin: 'disk-scan', key: 'scan' } as const, null as Scan | null, { shape: 'scan-3' })
 const busyA = atom({ plugin: 'disk-scan', key: 'busy' } as const, '', { shape: 'busy-1' })
 const tabA = atom({ plugin: 'disk-scan', key: 'tab' } as const, 'safe' as Cat, { shape: 'tab-2' })
 const checkedA = atom({ plugin: 'disk-scan', key: 'checked' } as const, [] as string[], { shape: 'checked-1' })
@@ -19,24 +19,24 @@ const MARKETPLACE = 'cleanix-pane'
 const REMOTE_MANIFEST = `https://raw.githubusercontent.com/${REPO}/main/.claude-plugin/plugin.json`
 
 // Fixed rules: a path is "safe" only when it rebuilds itself (cache, build output).
-type Rule = { rel: string; label: string; note: string; cat: Cat }
+type Rule = { rel: string; label: string; note: string; cat: Cat; ifDel?: string; ifKeep?: string }
 const RULES: Rule[] = [
-  { rel: '.gradle', label: 'كاش Gradle', note: 'بيتحمّل تاني مع أول build', cat: 'safe' },
-  { rel: '.npm/_npx', label: 'كاش npx', note: 'بيتحمّل تاني', cat: 'safe' },
-  { rel: '.cache/uv', label: 'كاش uv', note: 'بيتحمّل تاني', cat: 'safe' },
-  { rel: '.cache/hyperframes', label: 'كاش HyperFrames', note: 'بيتحمّل تاني', cat: 'safe' },
-  { rel: 'Library/Caches/Adobe', label: 'كاش Adobe', note: 'Adobe بيبنيه تاني', cat: 'safe' },
-  { rel: 'Library/Caches/Google', label: 'كاش Chrome', note: 'Chrome بيبنيه تاني', cat: 'safe' },
-  { rel: 'Library/Caches/BraveSoftware', label: 'كاش Brave', note: 'Brave بيبنيه تاني', cat: 'safe' },
-  { rel: 'Library/Logs', label: 'سجلات البرامج', note: 'ملفات log قديمة، آمنة', cat: 'safe' },
-  { rel: 'Library/Developer/Xcode/DerivedData', label: 'كاش Xcode (DerivedData)', note: 'بيتبني تاني مع أول build', cat: 'safe' },
-  { rel: 'Library/Caches/pip', label: 'كاش pip', note: 'pip بيبنيه تاني', cat: 'safe' },
+  { rel: '.gradle', label: 'كاش Gradle', note: 'بيتحمّل تاني مع أول build', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: '.npm/_npx', label: 'كاش npx', note: 'بيتحمّل تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: '.cache/uv', label: 'كاش uv', note: 'بيتحمّل تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: '.cache/hyperframes', label: 'كاش HyperFrames', note: 'بيتحمّل تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: 'Library/Caches/Adobe', label: 'كاش Adobe', note: 'Adobe بيبنيه تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: 'Library/Caches/Google', label: 'كاش Chrome', note: 'Chrome بيبنيه تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: 'Library/Caches/BraveSoftware', label: 'كاش Brave', note: 'Brave بيبنيه تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
+  { rel: 'Library/Logs', label: 'سجلات البرامج', note: 'ملفات log قديمة، آمنة', cat: 'safe', ifDel: 'مفيش أي برنامج هيتأثر. بتخسر سجلات الأعطال القديمة بس.', ifKeep: 'مساحة بس.' },
+  { rel: 'Library/Developer/Xcode/DerivedData', label: 'كاش Xcode (DerivedData)', note: 'بيتبني تاني مع أول build', cat: 'safe', ifDel: 'أول build في Xcode هيبقى أبطأ لأنه بيبني من الأول.', ifKeep: 'الـ build بيبقى أسرع.' },
+  { rel: 'Library/Caches/pip', label: 'كاش pip', note: 'pip بيبنيه تاني', cat: 'safe', ifDel: 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: 'مساحة بس، مفيش فايدة تانية.' },
   { rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: '', cat: 'safe' },
-  { rel: '.ollama/models', label: 'موديلات Ollama', note: 'امسح موديل بـ ollama rm', cat: 'decide' },
-  { rel: 'Library/Application Support/Google/Chrome', label: 'بيانات Chrome', note: 'امسحها من جوه Chrome', cat: 'decide' },
-  { rel: 'Library/Application Support/BraveSoftware', label: 'بيانات Brave', note: 'امسحها من جوه Brave', cat: 'decide' },
-  { rel: 'Library/Application Support/Microsoft Edge', label: 'بيانات Edge', note: 'امسحها من جوه Edge', cat: 'decide' },
-  { rel: 'Downloads', label: 'التنزيلات', note: 'ملفاتك، راجعها بنفسك', cat: 'decide' },
+  { rel: '.ollama/models', label: 'موديلات Ollama', note: 'امسح موديل بـ ollama rm', cat: 'decide', ifDel: 'الموديلات تتمسح، وهتحتاج تنزّلها تاني بـ ollama pull.', ifKeep: 'تقدر تشغّل الموديلات من غير نت.' },
+  { rel: 'Library/Application Support/Google/Chrome', label: 'بيانات Chrome', note: 'امسحها من جوه Chrome', cat: 'decide', ifDel: 'من جوه المتصفح: بتخرج من المواقع وتتمسح الهيستوري والكاش حسب اللي تختاره. الباسوردات والبوكماركس بتفضل لو مااخترتهاش.', ifKeep: 'مفيش ضرر، المتصفح بيستخدمها عشان يفتح أسرع ويفتكر دخولك.' },
+  { rel: 'Library/Application Support/BraveSoftware', label: 'بيانات Brave', note: 'امسحها من جوه Brave', cat: 'decide', ifDel: 'من جوه المتصفح: بتخرج من المواقع وتتمسح الهيستوري والكاش حسب اللي تختاره. الباسوردات والبوكماركس بتفضل لو مااخترتهاش.', ifKeep: 'مفيش ضرر، المتصفح بيستخدمها عشان يفتح أسرع ويفتكر دخولك.' },
+  { rel: 'Library/Application Support/Microsoft Edge', label: 'بيانات Edge', note: 'امسحها من جوه Edge', cat: 'decide', ifDel: 'من جوه المتصفح: بتخرج من المواقع وتتمسح الهيستوري والكاش حسب اللي تختاره. الباسوردات والبوكماركس بتفضل لو مااخترتهاش.', ifKeep: 'مفيش ضرر، المتصفح بيستخدمها عشان يفتح أسرع ويفتكر دخولك.' },
+  { rel: 'Downloads', label: 'التنزيلات', note: 'ملفاتك، راجعها بنفسك', cat: 'decide', ifDel: 'الملف اللي تمسحه بيروح نهائي لو مالوش نسخة تانية. راجعهم واحد واحد.', ifKeep: 'مساحة بس.' },
   { rel: '.claude', label: 'Claude', note: 'جلسات وإعدادات', cat: 'keep' },
   { rel: '.codex', label: 'Codex', note: 'جلسات وإعدادات', cat: 'keep' },
   { rel: '.cache/codex-runtimes', label: 'Codex runtime', note: 'Codex بيحتاجه', cat: 'keep' },
@@ -114,7 +114,7 @@ export const parseApps = (out: string, home: string): Sys['apps'] => {
     return { name: app.name, kb: app.kb, pids: app.pids, ...(app.bundle && !unsafe && safeName ? { quitBy: app.name } : {}) }
   }).sort((a, b) => b.kb - a.kb).slice(0, 5)
 }
-export const photoshopRule = (isRunning: boolean): Rule => ({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: isRunning ? 'Photoshop مفتوح دلوقتي. اقفله وافحص تاني عشان تقدر تمسحه.' : 'Photoshop بيبنيه تاني', cat: isRunning ? 'decide' : 'safe' })
+export const photoshopRule = (isRunning: boolean): Rule => ({ rel: 'Library/Caches/com.adobe.Photoshop', label: 'كاش Photoshop', note: isRunning ? 'Photoshop مفتوح دلوقتي. اقفله وافحص تاني عشان تقدر تمسحه.' : 'Photoshop بيبنيه تاني', cat: isRunning ? 'decide' : 'safe', ifDel: isRunning ? 'اقفل Photoshop الأول. بعد المسح Photoshop بيبنيه تاني، وأول فتح ممكن يبقى أبطأ شوية.' : 'البرنامج بيبنيه تاني لوحده، وأول استخدام ممكن يبقى أبطأ شوية.', ifKeep: isRunning ? 'Photoshop بيستخدمه عشان يفتح ملفاتك أسرع.' : 'مساحة بس، مفيش فايدة تانية.' })
 export const parseBrewSize = (out: string) => {
   const match = out.replace(/,/g, '').match(/free approximately\s+([\d.]+)\s*(B|KB|MB|GB|TB)\b/i)
   if (!match) return 0
@@ -129,7 +129,14 @@ export const parseRuntimes = (json: string, now: Date): Item[] => {
     const version = r.version ?? '', identifier = r.identifier ?? ''
     const duplicate = Boolean(version) && entries.some(other => other !== r && Boolean(other.version) && other.version === version)
     const used = r.lastUsedAt ? now.getTime() - new Date(r.lastUsedAt).getTime() <= 30 * 86400000 && now.getTime() >= new Date(r.lastUsedAt).getTime() : false
-    return { path: `runtime:${identifier}`, label: `runtime iOS ${version} (${r.build ?? ''})`, note: duplicate ? 'نسخة مكررة من نفس الإصدار، مسح واحدة منهم آمن' : used ? 'اتستخدم قريب، سيبه لو بتشغّل سيميوليتور عليه' : 'مااتستخدمش من فترة', kb: Math.round((r.sizeBytes ?? 0) / 1024), cat: 'decide' as const, runtimeId: identifier }
+    const kb = Math.round((r.sizeBytes ?? 0) / 1024)
+    const size = ltr(gb(kb))
+    const consequences = duplicate
+      ? { ifDel: `تفضى ${size}، والسيميوليتورات هتشتغل على النسخة التانية من نفس الإصدار.`, ifKeep: 'نسختين من نفس الإصدار، واحدة منهم مساحة على الفاضي.' }
+      : used
+        ? { ifDel: `أي سيميوليتور على iOS ${ltr(version)} مش هيفتح لحد ما تنزّله تاني من Xcode (تنزيل حوالي ${size}).`, ifKeep: `تقدر تجرّب تطبيقاتك على iOS ${ltr(version)}.` }
+        : { ifDel: 'السيميوليتورات اللي عليه مش هتفتح لحد ما تنزّله تاني من Xcode.', ifKeep: 'مساحة محجوزة لإصدار مش بتستخدمه.' }
+    return { path: `runtime:${identifier}`, label: `runtime iOS ${version} (${r.build ?? ''})`, note: duplicate ? 'نسخة مكررة من نفس الإصدار، مسح واحدة منهم آمن' : used ? 'اتستخدم قريب، سيبه لو بتشغّل سيميوليتور عليه' : 'مااتستخدمش من فترة', kb, cat: 'decide' as const, runtimeId: identifier, ...consequences }
   })
 }
 
@@ -147,7 +154,13 @@ export const buildCandidates = (home: string, found: string[], protectedRels: st
     const parts = rel.split('/')
     const kind = parts[parts.length - 1] === 'target' ? 'build Rust' : parts[parts.length - 1]
     const project = parts[parts.length - 1] === 'target' ? parts[parts.length - 3] : parts[parts.length - 2]
-    extra.push({ rel, label: `${kind} · ${project}`, note: 'بيرجع بـ npm install أو build', cat: 'safe' })
+    const isModules = parts[parts.length - 1] === 'node_modules'
+    const isNext = parts[parts.length - 1] === '.next'
+    extra.push({
+      rel, label: `${kind} · ${project}`, note: 'بيرجع بـ npm install أو build', cat: 'safe',
+      ifDel: isModules ? 'المشروع مش هيشتغل لحد ما تكتب npm install جواه.' : isNext ? 'أول npm run dev أو build هيبقى أبطأ شوية.' : 'أول build هيبني من الأول، وده ممكن ياخد دقايق.',
+      ifKeep: isModules ? 'المشروع جاهز يشتغل على طول.' : isNext ? 'مساحة بس.' : 'الـ build بيبقى أسرع.',
+    })
     seen.add(path)
   }
   return [...RULES, ...extra]
@@ -201,6 +214,8 @@ export const parseSims = (json: string, home: string): Item[] => {
       path: `${home}/Library/Developer/CoreSimulator/Devices/${sim.udid}`,
       label: `سيميوليتور ${sim.name} · ${osLabel}`,
       note: sim.state === 'Booted' ? 'شغال دلوقتي، اقفله الأول' : 'المسح بيشيل التطبيقات وبياناتها اللي جواه',
+      ifDel: 'الجهاز يختفي من Xcode ومعاه التطبيقات والبيانات التجريبية اللي جواه. تقدر تعمل جهاز جديد فاضي في أي وقت.',
+      ifKeep: 'تطبيقاتك وبياناتك التجريبية فاضلة عليه.',
       kb: Math.round((sim.dataPathSize ?? 0) / 1024),
       cat: 'decide' as const,
       udid: sim.udid,
@@ -320,11 +335,11 @@ export const register: Register = (on, options) => {
         const brewResult = brewPath ? await $.process.run([brewPath, 'cleanup', '-n'], { timeoutMs: 120000 }).catch(() => null) : null
         const brewKb = brewResult?.exitCode === 0 ? parseBrewSize(brewResult.stdout) : 0
         const items: Item[] = [
-          ...rules.map(r => ({ path: `${home}/${r.rel}`, label: r.label, note: r.note, cat: r.cat, kb: sizes.get(`${home}/${r.rel}`) ?? -1 })),
+          ...rules.map(r => ({ path: `${home}/${r.rel}`, label: r.label, note: r.note, cat: r.cat, kb: sizes.get(`${home}/${r.rel}`) ?? -1, ifDel: r.ifDel, ifKeep: r.ifKeep })),
           ...parseBig(big.stdout, home),
           ...simItems,
           ...runtimeItems,
-          ...(brewKb > 1024 ? [{ path: 'brew:cleanup', label: 'نسخ Homebrew القديمة', note: 'brew cleanup بيمسح النسخ القديمة بس', kb: brewKb, cat: 'safe' as const, action: 'brew' as const }] : []),
+          ...(brewKb > 1024 ? [{ path: 'brew:cleanup', label: 'نسخ Homebrew القديمة', note: 'brew cleanup بيمسح النسخ القديمة بس', kb: brewKb, cat: 'safe' as const, action: 'brew' as const, ifDel: 'النسخ القديمة من برامج brew تتمسح. البرامج اللي شغالة مش هتتأثر.', ifKeep: 'مساحة بس.' }] : []),
         ]
           .filter(i => i.kb > 1024)
           .sort((a, b) => b.kb - a.kb)
@@ -614,6 +629,8 @@ export const register: Register = (on, options) => {
               </Button>
             )}
             <Text dimColor>{item.note}</Text>
+            {item.ifDel && <Text dimColor>لو مسحته: {item.ifDel}</Text>}
+            {item.ifKeep && <Text dimColor>لو سبته: {item.ifKeep}</Text>}
             {item.udid && !busy && (
               <Button key={`sim-${item.udid}`} variant="secondary" onPress={() => detach(() => deleteSim(item))}>امسح الجهاز ده</Button>
             )}
